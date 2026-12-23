@@ -18,6 +18,7 @@ function analysis(overrides: Partial<PlaylistAnalysis> = {}): PlaylistAnalysis {
     recentlyPlayed: [],
     savedTracks: [],
     artistTracks: [],
+    playlists: [],
     ...overrides
   };
 }
@@ -49,5 +50,43 @@ describe("rankCandidates", () => {
 
   it("returns an empty list when there are no candidates", () => {
     expect(rankCandidates(analysis())).toEqual([]);
+  });
+
+  it("deduplicates different Spotify IDs for the same title and main artist", () => {
+    const original = { ...track("original"), name: "My Song" };
+    const albumCopy = { ...track("album-copy"), name: "MY SONG" };
+    const result = rankCandidates(analysis({
+      savedTracks: [original],
+      playlists: [{ id: "playlist-1", name: "Playlist", tracks: [albumCopy] }]
+    }));
+
+    expect(result).toHaveLength(1);
+  });
+
+  it("uses selected playlists as a candidate source", () => {
+    const first = { ...track("first"), name: "First" };
+    const second = { ...track("second"), name: "Second" };
+    const result = rankCandidates(analysis({
+      playlists: [
+        { id: "one", name: "One", tracks: [first] },
+        { id: "two", name: "Two", tracks: [second] }
+      ]
+    }), {
+      includeSavedTracks: false,
+      includeArtistTracks: false,
+      playlistIds: ["two"]
+    });
+
+    expect(result.map((item) => item.id)).toEqual(["second"]);
+  });
+
+  it("filters Russian requests using Cyrillic text in track metadata", () => {
+    const russian = { ...track("russian"), name: "Привет" };
+    const latin = { ...track("latin"), name: "Privet" };
+    const result = rankCandidates(analysis({
+      artistTracks: [russian, latin]
+    }), { request: "nur russische Lieder" });
+
+    expect(result.map((item) => item.id)).toEqual(["russian"]);
   });
 });

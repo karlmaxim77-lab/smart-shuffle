@@ -10,13 +10,13 @@ Eine kleine Web-App, die aus deinen Spotify-Daten eine Playlist mit Titeln zusam
 4. `.env.example` nach `.env.local` kopieren und `VITE_SPOTIFY_CLIENT_ID` mit der Client-ID deiner Spotify-App befuellen. **Kein Client-Secret eintragen.**
 5. `npm run dev` ausfuehren und die angezeigte Adresse oeffnen.
 
-Die App verwendet Spotify Authorization Code mit PKCE und benoetigt `user-top-read`, `user-read-recently-played`, `user-library-read` und `playlist-modify-public`. Im Development-Modus kann Spotify verlangen, dass dein Konto in der Developer-App als Nutzer eingetragen ist.
+Die App verwendet Spotify Authorization Code mit PKCE und benoetigt `user-top-read`, `user-read-recently-played`, `user-library-read`, `playlist-read-private`, `playlist-read-collaborative` und `playlist-modify-public`. Im Development-Modus kann Spotify verlangen, dass dein Konto in der Developer-App als Nutzer eingetragen ist.
 
 ## Auswahl und Datenlimits
 
-Die App kombiniert gespeicherte Titel mit Titeln aus den jeweils neuesten drei Alben oder Singles deiner acht höchstplatzierten Künstler, entfernt Duplikate und Titel aus dem zuletzt gehörten Verlauf und sortiert Titel außerhalb deiner Top-Tracks nach oben. Die Vorschau startet mit 30 Titeln; die erstellte Playlist ist öffentlich.
+Die App lädt gespeicherte Titel, zugängliche Playlists, die Top-50-Tracks, die Top-10-Künstler und bis zu 50 zuletzt gehörte Titel. Du kannst Lieblingssongs, Playlists (alle oder einzeln) und neue Titel der Top-Künstler als Quellen auswählen. Gleiche Titel desselben Hauptinterpreten werden auch bei unterschiedlichen Spotify-IDs zusammengeführt. Ein kostenloser lokaler Wunschfilter erkennt kyrillisch geschriebene Titel (nicht ausschließlich russische, und russische Titel in lateinischer Schrift können fehlen) sowie Künstler- und Titel-Suchwörter; er ist keine KI und kann Stimmung oder Genre nicht zuverlässig bestimmen. Die Vorschau startet mit 30 Titeln; die erstellte Playlist ist öffentlich.
 
-Spotify stellt der App weder eine vollständige lebenslange Hörhistorie noch Wiedergabezahlen pro Titel bereit. Der zuletzt gehörte Verlauf ist begrenzt und Top-Tracks sind nur ein Hinweis auf Vertrautheit. Daher kann die App nicht sicher feststellen, ob ein Titel ungehört ist oder wie oft du ihn gehört hast.
+Spotify stellt der App weder eine vollständige lebenslange Hörhistorie noch Wiedergabezahlen pro Titel bereit. Der zuletzt gehörte Verlauf ist auf die zuletzt gehörten Titel begrenzt und Top-Tracks sind nur ein Hinweis auf Vertrautheit. Daher kann die App nicht sicher feststellen, ob ein Titel ungehört ist oder wie oft du ihn gehört hast.
 
 OAuth-Tokens verbleiben im Arbeitsspeicher und werden beim Trennen geloescht. Nur PKCE-Verifier und `state` werden waehrend des Anmeldevorgangs temporaer in `sessionStorage` gehalten. Es werden weder Client-Secret noch Token dauerhaft gespeichert.
 

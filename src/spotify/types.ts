@@ -17,10 +17,17 @@ export interface SpotifyTrack {
   };
 }
 
+export interface SpotifyPlaylist {
+  id: string;
+  name: string;
+  tracks: SpotifyTrack[];
+}
+
 export interface PlaylistAnalysis {
   topArtists: SpotifyArtist[];
   topTracks: SpotifyTrack[];
   recentlyPlayed: SpotifyTrack[];
   savedTracks: SpotifyTrack[];
   artistTracks: SpotifyTrack[];
+  playlists: SpotifyPlaylist[];
 }
