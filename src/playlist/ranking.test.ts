@@ -80,6 +80,36 @@ describe("rankCandidates", () => {
     expect(result.map((item) => item.id)).toEqual(["second"]);
   });
 
+  it("uses every playlist and excludes other sources for an all-playlists mix request", () => {
+    const saved = track("saved");
+    const artist = track("artist");
+    const first = track("first");
+    const second = track("second");
+    const result = rankCandidates(analysis({
+      savedTracks: [saved],
+      artistTracks: [artist],
+      playlists: [
+        { id: "one", name: "One", tracks: [first] },
+        { id: "two", name: "Two", tracks: [second] }
+      ]
+    }), { request: "Mix aus allen Playlists" });
+
+    expect(result.map((item) => item.id)).toEqual(["first", "second"]);
+  });
+
+  it("mixes liked songs with all playlists when both sources are requested", () => {
+    const saved = track("saved");
+    const playlistTrack = track("playlist");
+    const artist = track("artist");
+    const result = rankCandidates(analysis({
+      savedTracks: [saved],
+      artistTracks: [artist],
+      playlists: [{ id: "one", name: "One", tracks: [playlistTrack] }]
+    }), { request: "Mix aus allen Playlists plus Lieblingssongs" });
+
+    expect(result.map((item) => item.id)).toEqual(["playlist", "saved"]);
+  });
+
   it("filters Russian requests using Cyrillic text in track metadata", () => {
     const russian = { ...track("russian"), name: "Привет" };
     const latin = { ...track("latin"), name: "Privet" };
@@ -93,6 +123,29 @@ describe("rankCandidates", () => {
   it("does not leave unfiltered tracks when a language and genre request is unsupported", () => {
     const result = rankCandidates(analysis({
       artistTracks: [track("one"), track("two")]
+    }), { request: "nur deutsche Rap Songs" });
+
+    expect(result).toEqual([]);
+  });
+
+  it("uses a matching curated playlist as the source for a genre request", () => {
+    const germanRap = track("german-rap");
+    const pop = track("pop");
+    const result = rankCandidates(analysis({
+      savedTracks: [track("saved")],
+      artistTracks: [track("artist")],
+      playlists: [
+        { id: "german-rap", name: "Deutscher Rap", tracks: [germanRap] },
+        { id: "pop", name: "Pop", tracks: [pop] }
+      ]
+    }), { request: "nur deutsche Rap Songs" });
+
+    expect(result.map((item) => item.id)).toEqual(["german-rap"]);
+  });
+
+  it("does not return unrelated tracks for a genre request without a matching playlist", () => {
+    const result = rankCandidates(analysis({
+      playlists: [{ id: "pop", name: "Pop", tracks: [track("pop")] }]
     }), { request: "nur deutsche Rap Songs" });
 
     expect(result).toEqual([]);
