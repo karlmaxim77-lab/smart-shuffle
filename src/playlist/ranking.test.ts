@@ -89,4 +89,20 @@ describe("rankCandidates", () => {
 
     expect(result.map((item) => item.id)).toEqual(["russian"]);
   });
+
+  it("does not leave unfiltered tracks when a language and genre request is unsupported", () => {
+    const result = rankCandidates(analysis({
+      artistTracks: [track("one"), track("two")]
+    }), { request: "nur deutsche Rap Songs" });
+
+    expect(result).toEqual([]);
+  });
+
+  it("does not apply the Cyrillic heuristic to a mixed Russian and genre request", () => {
+    const result = rankCandidates(analysis({
+      artistTracks: [{ ...track("russian"), name: "Привет" }]
+    }), { request: "russisch rap" });
+
+    expect(result).toEqual([]);
+  });
 });
