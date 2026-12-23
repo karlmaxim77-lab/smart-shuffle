@@ -1,5 +1,5 @@
 import { getSpotifyAccessToken } from "./auth";
-import type { PlaylistAnalysis, SpotifyArtist, SpotifyTrack } from "./types";
+import type { PlaylistAnalysis, SpotifyArtist, SpotifyPlaylist, SpotifyTrack } from "./types";
 
 const API_ROOT = "https://api.spotify.com/v1";
 
@@ -18,6 +18,16 @@ interface SpotifyAlbum {
   id: string;
   name: string;
   images?: Array<{ url: string; width?: number; height?: number }>;
+}
+
+interface SpotifyPlaylistSummary {
+  id: string;
+  name: string;
+}
+
+interface SpotifyPlaylistItem {
+  track?: SpotifyTrack | null;
+  item?: SpotifyTrack | null;
 }
 
 async function spotifyRequest<T>(
@@ -74,6 +84,45 @@ async function getAllSavedTracks(clientId: string): Promise<SpotifyTrack[]> {
   return tracks;
 }
 
+async function getAllPlaylists(clientId: string): Promise<SpotifyPlaylistSummary[]> {
+  const playlists: SpotifyPlaylistSummary[] = [];
+  let next: string | null = `${API_ROOT}/me/playlists?limit=50`;
+  while (next) {
+    const page: SpotifyPage<SpotifyPlaylistSummary> = await spotifyRequest(clientId, next);
+    playlists.push(...page.items);
+    next = page.next;
+  }
+  return playlists;
+}
+
+async function getAllPlaylistTracks(clientId: string, playlistId: string): Promise<SpotifyTrack[]> {
+  const tracks: SpotifyTrack[] = [];
+  let next: string | null =
+    `${API_ROOT}/playlists/${encodeURIComponent(playlistId)}/items?limit=50`;
+  while (next) {
+    const page: SpotifyPage<SpotifyPlaylistItem> = await spotifyRequest(clientId, next);
+    tracks.push(...page.items.flatMap((item) => {
+      const track = item.track ?? item.item;
+      return track ? [track] : [];
+    }));
+    next = page.next;
+  }
+  return tracks;
+}
+
+async function getAllPlaylistData(clientId: string): Promise<SpotifyPlaylist[]> {
+  const summaries = await getAllPlaylists(clientId);
+  const playlists: SpotifyPlaylist[] = [];
+  for (let index = 0; index < summaries.length; index += 3) {
+    const batch = summaries.slice(index, index + 3);
+    playlists.push(...await Promise.all(batch.map(async (playlist) => ({
+      ...playlist,
+      tracks: await getAllPlaylistTracks(clientId, playlist.id)
+    }))));
+  }
+  return playlists;
+}
+
 async function getArtistCatalogTracks(
   clientId: string,
   artists: SpotifyArtist[]
@@ -109,14 +158,15 @@ async function getArtistCatalogTracks(
 }
 
 export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistAnalysis> {
-  const [artistPage, trackPage, recentPage, savedTracks] = await Promise.all([
+  const [artistPage, trackPage, recentPage, savedTracks, playlists] = await Promise.all([
     spotifyRequest<SpotifyPage<SpotifyArtist>>(clientId, "/me/top/artists?limit=10&time_range=medium_term"),
     spotifyRequest<SpotifyPage<SpotifyTrack>>(clientId, "/me/top/tracks?limit=50&time_range=medium_term"),
     spotifyRequest<{ items: Array<{ track: SpotifyTrack }> }>(
       clientId,
       "/me/player/recently-played?limit=50"
     ),
-    getAllSavedTracks(clientId)
+    getAllSavedTracks(clientId),
+    getAllPlaylistData(clientId)
   ]);
 
   const topArtists = artistPage.items;
@@ -127,7 +177,8 @@ export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistA
     topTracks: trackPage.items,
     recentlyPlayed: recentPage.items.map((item) => item.track),
     savedTracks,
-    artistTracks
+    artistTracks,
+    playlists
   };
 }
 

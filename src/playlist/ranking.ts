@@ -5,24 +5,113 @@ export interface RankedTrack extends SpotifyTrack {
   reason: string;
 }
 
-export function rankCandidates(analysis: PlaylistAnalysis): RankedTrack[] {
-  const recentIds = new Set(analysis.recentlyPlayed.map((track) => track.id));
-  const topTrackIds = new Set(analysis.topTracks.map((track) => track.id));
-  const topArtistIds = new Set(analysis.topArtists.map((artist) => artist.id));
-  const savedTrackIds = new Set(analysis.savedTracks.map((track) => track.id));
-  const candidates = new Map<string, SpotifyTrack>();
+export interface RankingOptions {
+  includeSavedTracks?: boolean;
+  includeArtistTracks?: boolean;
+  playlistIds?: string[];
+  request?: string;
+}
 
-  for (const track of [...analysis.artistTracks, ...analysis.savedTracks]) {
-    if (track.id && track.uri && !recentIds.has(track.id) && !candidates.has(track.id)) {
-      candidates.set(track.id, track);
+function normalize(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLocaleLowerCase("de")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function trackKey(track: SpotifyTrack): string {
+  const name = normalize(track.name).replace(/\b(?:\d{4}\s+)?remaster(?:ed)?\b/gu, "").trim();
+  const artist = normalize(track.artists[0]?.name ?? track.artists[0]?.id ?? "");
+  return name && artist ? `${name}|${artist}` : track.id;
+}
+
+function trackText(track: SpotifyTrack): string {
+  return [
+    track.name,
+    track.album?.name ?? "",
+    ...track.artists.map((artist) => artist.name)
+  ].join(" ");
+}
+
+function isRussianRequest(request: string): boolean {
+  return /\brussian\b|\brussisch\w*\b|русск/iu.test(request);
+}
+
+export function getLocalRequestHint(request: string): string {
+  const value = request.trim();
+  if (!value) {
+    return "Kostenloser lokaler Filter, kein externer KI-Dienst.";
+  }
+  if (isRussianRequest(value)) {
+    return "Russisch wird nur über kyrillische Schrift angenähert; andere kyrillische Sprachen können dabei sein und lateinische Schreibweisen fehlen.";
+  }
+  if (/(?:\bvon\b|artist\s*:)\s*.+/iu.test(value)) {
+    return "Der lokale Filter sucht den genannten Künstlernamen in deinen Titeln.";
+  }
+  if (/(?:titel|title|track|song)\s*:\s*.+/iu.test(value)) {
+    return "Der lokale Filter sucht das Stichwort im Titel.";
+  }
+  return "Lokal unterstützt: „russisch“, „von Künstlername“ oder „titel: Stichwort“. Stimmung und Genre kann Spotify hier nicht zuverlässig liefern.";
+}
+
+function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
+  const value = request.trim();
+  if (!value) {
+    return true;
+  }
+  if (isRussianRequest(value)) {
+    return /\p{Script=Cyrillic}/u.test(trackText(track));
+  }
+
+  const artistMatch = value.match(/(?:\bvon\b|artist\s*:)\s*(.+)$/iu);
+  if (artistMatch) {
+    const query = normalize(artistMatch[1]);
+    return track.artists.some((artist) => normalize(artist.name).includes(query));
+  }
+
+  const titleMatch = value.match(/(?:titel|title|track|song)\s*:\s*(.+)$/iu);
+  if (titleMatch) {
+    return normalize(track.name).includes(normalize(titleMatch[1]));
+  }
+
+  return true;
+}
+
+export function rankCandidates(
+  analysis: PlaylistAnalysis,
+  options: RankingOptions = {}
+): RankedTrack[] {
+  const recentKeys = new Set(analysis.recentlyPlayed.map(trackKey));
+  const topTrackKeys = new Set(analysis.topTracks.map(trackKey));
+  const topArtistIds = new Set(analysis.topArtists.map((artist) => artist.id));
+  const savedTrackKeys = new Set(analysis.savedTracks.map(trackKey));
+  const selectedPlaylistIds = options.playlistIds === undefined
+    ? undefined
+    : new Set(options.playlistIds);
+  const candidates = new Map<string, SpotifyTrack>();
+  const candidateSources = [
+    ...(options.includeArtistTracks === false ? [] : analysis.artistTracks),
+    ...(options.includeSavedTracks === false ? [] : analysis.savedTracks),
+    ...analysis.playlists
+      .filter((playlist) => selectedPlaylistIds === undefined || selectedPlaylistIds.has(playlist.id))
+      .flatMap((playlist) => playlist.tracks)
+  ];
+
+  for (const track of candidateSources) {
+    const key = trackKey(track);
+    if (track.id && track.uri && !recentKeys.has(key) && !candidates.has(key)) {
+      candidates.set(key, track);
     }
   }
 
   return [...candidates.values()]
     .map((track) => {
-      const isTopTrack = topTrackIds.has(track.id);
+      const key = trackKey(track);
+      const isTopTrack = topTrackKeys.has(key);
       const matchesTopArtist = track.artists.some((artist) => topArtistIds.has(artist.id));
-      const isSaved = savedTrackIds.has(track.id);
+      const isSaved = savedTrackKeys.has(key);
       const score = (isTopTrack ? -40 : 20) + (matchesTopArtist ? 20 : 0) + (isSaved ? 0 : 10);
       const reason = isTopTrack
         ? "In deinen Top-Tracks - deshalb niedriger eingestuft."
@@ -32,5 +121,6 @@ export function rankCandidates(analysis: PlaylistAnalysis): RankedTrack[] {
 
       return { ...track, score, reason };
     })
+    .filter((track) => matchesLocalRequest(track, options.request ?? ""))
     .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
 }
