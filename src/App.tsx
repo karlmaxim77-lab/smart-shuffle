@@ -5,6 +5,7 @@ import { rankCandidates, type RankedTrack } from "./playlist/ranking";
 
 const clientId = import.meta.env.VITE_SPOTIFY_CLIENT_ID?.trim() ?? "";
 const redirectUri = import.meta.env.VITE_SPOTIFY_REDIRECT_URI?.trim() || window.location.origin;
+const spotifyConfigured = Boolean(clientId);
 
 function App() {
   const [connected, setConnected] = useState(false);
@@ -114,9 +115,14 @@ function App() {
           </p>
           <div className="hero-actions">
             {!connected ? (
-              <button className="button button-primary" onClick={() => void connect()}>
+              <button
+                className="button button-primary"
+                onClick={() => void connect()}
+                disabled={!spotifyConfigured}
+                title={spotifyConfigured ? undefined : "VITE_SPOTIFY_CLIENT_ID ist noch nicht konfiguriert."}
+              >
                 <span className="spotify-mark" aria-hidden="true">◉</span>
-                Mit Spotify verbinden
+                {spotifyConfigured ? "Mit Spotify verbinden" : "Spotify noch nicht konfiguriert"}
               </button>
             ) : (
               <>
@@ -133,7 +139,10 @@ function App() {
             )}
           </div>
           <p className="privacy-note">
-            <span aria-hidden="true">⌑</span> Sicher per PKCE verbunden. Kein Spotify-Passwort für diese App.
+            <span aria-hidden="true">⌑</span>
+            {spotifyConfigured
+              ? "Sicher per PKCE verbunden. Kein Spotify-Passwort für diese App."
+              : "Spotify-Login wird nach Einrichtung der Client-ID verfügbar."}
           </p>
         </div>
 

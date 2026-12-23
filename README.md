@@ -19,3 +19,9 @@ Die App kombiniert gespeicherte Titel mit Titeln aus den jeweils neuesten drei A
 Spotify stellt der App weder eine vollständige lebenslange Hörhistorie noch Wiedergabezahlen pro Titel bereit. Der zuletzt gehörte Verlauf ist begrenzt und Top-Tracks sind nur ein Hinweis auf Vertrautheit. Daher kann die App nicht sicher feststellen, ob ein Titel ungehört ist oder wie oft du ihn gehört hast.
 
 OAuth-Tokens verbleiben im Arbeitsspeicher und werden beim Trennen geloescht. Nur PKCE-Verifier und `state` werden waehrend des Anmeldevorgangs temporaer in `sessionStorage` gehalten. Es werden weder Client-Secret noch Token dauerhaft gespeichert.
+
+## GitHub Pages
+
+Die oeffentliche Website wird nach dem Merge auf `main` unter `https://karlmaxim77-lab.github.io/spotify-playlist-builder/` bereitgestellt. Damit Spotify-Login funktioniert, muss in den Repository-Einstellungen unter **Settings > Secrets and variables > Actions > Variables** die Variable `VITE_SPOTIFY_CLIENT_ID` mit der Client-ID der Spotify-App gesetzt und die Website-Adresse als Redirect-URI in der Spotify Developer App registriert sein. Die Client-ID ist kein Geheimnis und wird in das oeffentliche JavaScript-Bundle eingebaut; niemals ein Client-Secret hinterlegen.
+
+Im Spotify-Development-Modus koennen nur eingetragene Nutzer die App verwenden. Oeffentlicher Website-Zugriff allein erteilt keine Spotify-API-Freigabe fuer beliebige Konten.
