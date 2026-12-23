@@ -39,21 +39,29 @@ function isRussianRequest(request: string): boolean {
   return /\brussian\b|\brussisch\w*\b|русск/iu.test(request);
 }
 
+function isOnlyRussianRequest(request: string): boolean {
+  const remaining = normalize(request)
+    .replace(/\b(?:russian|russisch\p{L}*|русск\p{L}*)\b/gu, " ")
+    .replace(/\b(?:nur|lied\p{L}*|song\p{L}*|track\p{L}*|musik|bitte|mach\p{L}*|erstelle\p{L}*|eine|playlist|playlists|fur|and|nimm|finde|only)\b/gu, " ")
+    .trim();
+  return remaining.length === 0;
+}
+
 export function getLocalRequestHint(request: string): string {
   const value = request.trim();
   if (!value) {
     return "Kostenloser lokaler Filter, kein externer KI-Dienst.";
   }
-  if (isRussianRequest(value)) {
+  if (isRussianRequest(value) && isOnlyRussianRequest(value)) {
     return "Russisch wird nur über kyrillische Schrift angenähert; andere kyrillische Sprachen können dabei sein und lateinische Schreibweisen fehlen.";
   }
-  if (/(?:\bvon\b|artist\s*:)\s*.+/iu.test(value)) {
+  if (!isRussianRequest(value) && /(?:\bvon\b|artist\s*:)\s*.+/iu.test(value)) {
     return "Der lokale Filter sucht den genannten Künstlernamen in deinen Titeln.";
   }
-  if (/(?:titel|title|track|song)\s*:\s*.+/iu.test(value)) {
+  if (!isRussianRequest(value) && /(?:titel|title|track|song)\s*:\s*.+/iu.test(value)) {
     return "Der lokale Filter sucht das Stichwort im Titel.";
   }
-  return "Lokal unterstützt: „russisch“, „von Künstlername“ oder „titel: Stichwort“. Stimmung und Genre kann Spotify hier nicht zuverlässig liefern.";
+  return "Wunsch nicht verstanden: Der lokale Filter kann diese Sprache-/Genre-Kombination nicht sicher erkennen. Es werden deshalb keine ungefilterten Titel angezeigt.";
 }
 
 function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
@@ -62,6 +70,9 @@ function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
     return true;
   }
   if (isRussianRequest(value)) {
+    if (!isOnlyRussianRequest(value)) {
+      return false;
+    }
     return /\p{Script=Cyrillic}/u.test(trackText(track));
   }
 
@@ -76,7 +87,7 @@ function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
     return normalize(track.name).includes(normalize(titleMatch[1]));
   }
 
-  return true;
+  return false;
 }
 
 export function rankCandidates(

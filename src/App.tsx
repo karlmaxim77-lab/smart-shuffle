@@ -276,7 +276,9 @@ function App() {
                   placeholder="z. B. nur russische Lieder, von Künstlername oder titel: Stichwort"
                 />
               </label>
-              <p className="source-note">{getLocalRequestHint(request)}</p>
+              <p className={`source-note ${request && getLocalRequestHint(request).startsWith("Wunsch nicht verstanden") ? "request-warning" : ""}`} role="status">
+                {getLocalRequestHint(request)}
+              </p>
             </div>
           )}
 
@@ -354,7 +356,9 @@ function App() {
               <p>{isAnalyzing
                 ? "Wir laden Lieblingssongs, Playlists und deine Hörsignale..."
                 : analysis
-                  ? "Keine Titel passen zu dieser Quellenauswahl oder diesem Wunsch. Ändere die Filter und versuche es erneut."
+                  ? request && getLocalRequestHint(request).startsWith("Wunsch nicht verstanden")
+                    ? "Dieser Wunsch wird lokal nicht sicher erkannt. Es werden keine ungefilterten Songs angezeigt."
+                    : "Keine Titel passen zu dieser Quellenauswahl oder diesem Wunsch. Ändere die Filter und versuche es erneut."
                   : "Verbunden! Starte die Analyse, um dein Spotify-Konto zu laden."}</p>
             </div>
           )}
