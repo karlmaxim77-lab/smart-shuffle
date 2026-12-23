@@ -14,7 +14,7 @@ function App() {
   const [error, setError] = useState("");
   const [rankedTracks, setRankedTracks] = useState<RankedTrack[]>([]);
   const [trackCount, setTrackCount] = useState(30);
-  const [playlistName, setPlaylistName] = useState("Fresh Finds");
+  const [playlistName, setPlaylistName] = useState("Smart Shuffle");
   const [playlistUrl, setPlaylistUrl] = useState("");
   const callbackHandled = useRef(false);
 
@@ -97,9 +97,9 @@ function App() {
   return (
     <main className="page-shell">
       <header className="topbar">
-        <a className="brand" href="/" aria-label="Fresh Finds Startseite">
-          <span className="brand-mark" aria-hidden="true">f</span>
-          <span>fresh finds</span>
+        <a className="brand" href={import.meta.env.BASE_URL} aria-label="Smart Shuffle Startseite">
+          <span className="brand-mark" aria-hidden="true">s</span>
+          <span>smart shuffle</span>
         </a>
         <span className="topbar-note">dein nächster Lieblingssong wartet</span>
       </header>
@@ -274,7 +274,7 @@ function App() {
 
       <footer className="footer-note">
         <p>Ein Hinweis zur Neuheit: Spotify stellt keine vollständigen Hörzähler oder lebenslange Hörverläufe bereit. Die Auswahl ist eine Schätzung, keine Garantie für ungehörte Titel.</p>
-        <span>FRESH FINDS <span aria-hidden="true">✳</span></span>
+        <span>SMART SHUFFLE <span aria-hidden="true">✳</span></span>
       </footer>
     </main>
   );

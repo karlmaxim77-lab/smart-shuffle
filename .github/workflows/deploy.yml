@@ -28,10 +28,10 @@ jobs:
       - name: Run tests
         run: npm test
       - name: Build site
-        run: npm run build -- --base=/spotify-playlist-builder/
+        run: npm run build -- --base=/smart-shuffle/
         env:
           VITE_SPOTIFY_CLIENT_ID: ${{ vars.VITE_SPOTIFY_CLIENT_ID }}
-          VITE_SPOTIFY_REDIRECT_URI: https://karlmaxim77-lab.github.io/spotify-playlist-builder/
+          VITE_SPOTIFY_REDIRECT_URI: https://karlmaxim77-lab.github.io/smart-shuffle/
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
