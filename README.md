@@ -25,3 +25,7 @@ OAuth-Tokens verbleiben im Arbeitsspeicher und werden beim Trennen geloescht. Nu
 Die oeffentliche Website wird nach dem Merge auf `main` unter `https://karlmaxim77-lab.github.io/smart-shuffle/` bereitgestellt. Damit Spotify-Login funktioniert, muss in den Repository-Einstellungen unter **Settings > Secrets and variables > Actions > Variables** die Variable `VITE_SPOTIFY_CLIENT_ID` mit der Client-ID der Spotify-App gesetzt und die Website-Adresse als Redirect-URI in der Spotify Developer App registriert sein. Die Client-ID ist kein Geheimnis und wird in das oeffentliche JavaScript-Bundle eingebaut; niemals ein Client-Secret hinterlegen.
 
 Im Spotify-Development-Modus koennen nur eingetragene Nutzer die App verwenden. Oeffentlicher Website-Zugriff allein erteilt keine Spotify-API-Freigabe fuer beliebige Konten.
+
+## Google-Suche
+
+Die Website enthaelt einen Canonical-Link, eine Beschreibung, strukturierte Web-App-Metadaten sowie `robots.txt` und `sitemap.xml`. Nach dem Deployment in Google Search Console die URL-Prefix-Property `https://karlmaxim77-lab.github.io/smart-shuffle/` verwenden, unter **Sitemaps** `https://karlmaxim77-lab.github.io/smart-shuffle/sitemap.xml` einreichen und unter **URL-Pruefung** die Startseite pruefen und **Indexierung beantragen** waehlen. Die Inhaberschaft ist bereits per HTML-Meta-Tag verifiziert. Google entscheidet selbst ueber Aufnahme und Zeitpunkt; eine Indexierung oder ein bestimmter Rang kann nicht garantiert werden.
