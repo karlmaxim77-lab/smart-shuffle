@@ -222,7 +222,7 @@ export function rankCandidates(
     ...analysis.playlists
       .filter((playlist) => selectedPlaylistIds === undefined || selectedPlaylistIds.has(playlist.id))
       .flatMap((playlist) => playlist.tracks.map((track) => ({ track, source: `Playlist ${playlist.name}` }))),
-    ...(bestEffort
+    ...(bestEffort || promptIntent.filters.artistName
       ? analysis.topTracks.map((track) => ({ track, source: "Deine Top-Tracks" }))
       : [])
   ];

@@ -73,6 +73,14 @@ export const genreMatchers = [
   { name: "classical", aliases: ["classical", "klassik"] }
 ] as const;
 
+const artistNameStopWords = new Set([
+  ...fillers,
+  ...genreMatchers.flatMap((genre) => [...genre.aliases]),
+  "deutsch", "deutsche", "deutschen", "deutscher", "german", "germany",
+  "deutschrap",
+  "english", "englisch", "russisch", "russische", "russischen", "russian", "russia"
+]);
+
 function normalize(value: string): string {
   return value
     .normalize("NFKD")
@@ -137,6 +145,26 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
+function parseArtistName(prompt: string): string | undefined {
+  const value = prompt.trim().replace(/[.!?]+$/u, "");
+  const patterns = [
+    /(?:\b(?:songs?|lieder?|tracks?|music|musik)\s+(?:von|by)\s+)([^,:]+)$/iu,
+    /(?:\b(?:von|by)\s+)([^,:]+)$/iu,
+    /(?:\b(?:artist|künstler)\s*:\s*)([^,:]+)$/iu,
+    /^(?:nur|only)\s+(.+?)(?:\s+(?:songs?|lieder?|tracks?|music|musik))?(?:\s+(?:bitte|please))?$/iu
+  ];
+  const match = patterns.map((pattern) => value.match(pattern)).find(Boolean);
+  const candidate = match?.[1]?.trim().replace(/\s+(?:bitte|please)$/iu, "");
+  if (!candidate) {
+    return undefined;
+  }
+
+  const tokens = normalize(candidate).split(/\s+/u).filter(Boolean);
+  return tokens.some((token) => !artistNameStopWords.has(token))
+    ? candidate
+    : undefined;
+}
+
 function parseLocalPrompt(
   prompt: string,
   playlists: readonly Pick<SpotifyPlaylist, "id" | "name">[]
@@ -190,13 +218,10 @@ function parseLocalPrompt(
     "energiegeladen", "energie", "energetic", "upbeat", "motivation", "motivating", "motivierend"
   ]);
 
-  let artistName: string | undefined;
+  const artistName = parseArtistName(prompt);
   let titleIncludes: string | undefined;
-  const artistMatch = prompt.match(/(?:\bvon\b|\bby\b|artist\s*:)\s*([^,:]+?)(?:\s+(?:bitte|please|or so))?$/iu);
   const titleMatch = prompt.match(/(?:titel|title|track|song)\s*:\s*([^:]+)$/iu);
-  if (artistMatch) {
-    artistName = artistMatch[1].trim();
-  } else if (titleMatch) {
+  if (!artistName && titleMatch) {
     titleIncludes = titleMatch[1].trim();
   }
 
@@ -337,7 +362,15 @@ function parseLocalPrompt(
     notApplied.push("ein längerer Zeitraum ohne Wiedergabe lässt sich mit der begrenzten Spotify-Hörhistorie nicht belegen");
   }
   if (artistName) {
-    understood.push(`Künstler: ${artistName}`);
+    understood.push(`Künstler-Filter: ${artistName}`);
+    understood.push("alle geladenen Playlists, Lieblingssongs, Top-Tracks und Künstler-Vorschläge werden nach diesem Künstler durchsucht");
+    sources = {
+      mode: "all-sources",
+      includeSavedTracks: true,
+      includeArtistTracks: true,
+      playlistIds: playlists.map((playlist) => playlist.id),
+      playlistNames: []
+    };
   }
   if (titleIncludes) {
     understood.push(`Titel enthält: ${titleIncludes}`);
