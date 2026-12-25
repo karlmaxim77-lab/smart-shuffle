@@ -43,6 +43,9 @@ function App() {
     () => selectPreviewTracks(rankedTracks, trackCount, removedTrackIds),
     [rankedTracks, removedTrackIds, trackCount]
   );
+  const requestHint = analysis ? getLocalRequestHint(request, analysis) : getLocalRequestHint(request);
+  const hasPromptWarning = requestHint.startsWith("Teilweise verstanden")
+    || requestHint.startsWith("Nicht verstanden");
 
   useEffect(() => {
     const callback = new URLSearchParams(window.location.search);
@@ -328,8 +331,8 @@ function App() {
                   placeholder="z. B. Mix aus allen Playlists, nur russische Lieder oder Deutscher Rap"
                 />
               </label>
-              <p className={`source-note ${request && getLocalRequestHint(request, analysis).startsWith("Wunsch nicht verstanden") ? "request-warning" : ""}`} role="status">
-                {getLocalRequestHint(request, analysis)}
+              <p className={`source-note ${hasPromptWarning ? "request-warning" : ""}`} role="status">
+                {requestHint}
               </p>
               <div className="novelty-control">
                 <label htmlFor="novelty-preference">Bekannt vs. neu</label>
@@ -456,8 +459,8 @@ function App() {
                 : rankedTracks.length > 0
                   ? "Alle Titel aus der Vorschau entfernt."
                 : analysis
-                  ? request && getLocalRequestHint(request, analysis).startsWith("Wunsch nicht verstanden")
-                    ? "Dieser Wunsch wird lokal nicht sicher erkannt. Es werden keine ungefilterten Songs angezeigt."
+                  ? hasPromptWarning
+                    ? requestHint
                     : "Keine Titel passen zu dieser Quellenauswahl oder diesem Wunsch. Ändere die Filter und versuche es erneut."
                   : "Verbunden! Starte die Analyse, um dein Spotify-Konto zu laden."}</p>
             </div>

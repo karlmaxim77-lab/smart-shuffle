@@ -151,6 +151,21 @@ describe("rankCandidates", () => {
     expect(result.map((item) => item.id)).toEqual(["playlist", "saved"]);
   });
 
+  it("keeps recognized playlist sources for a partially understood prompt", () => {
+    const saved = track("saved");
+    const first = track("first");
+    const second = track("second");
+    const result = rankCandidates(analysis({
+      savedTracks: [saved],
+      playlists: [
+        { id: "one", name: "One", tracks: [first] },
+        { id: "two", name: "Two", tracks: [second] }
+      ]
+    }), { request: "Mix aus allen Playlists für rainy mood" });
+
+    expect(result.map((item) => item.id)).toEqual(["first", "second"]);
+  });
+
   it("filters Russian requests using Cyrillic text in track metadata", () => {
     const russian = { ...track("russian"), name: "Привет" };
     const latin = { ...track("latin"), name: "Privet" };
