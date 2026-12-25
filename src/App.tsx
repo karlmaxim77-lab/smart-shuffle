@@ -3,6 +3,7 @@ import { analyzeSpotifyLibrary, createPublicPlaylist } from "./spotify/api";
 import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spotify/auth";
 import { getLocalRequestHint, getPromptSources, rankCandidates, selectPreviewTracks } from "./playlist/ranking";
 import type { PlaylistAnalysis } from "./spotify/types";
+import LegalDialog, { type LegalPage } from "./LegalDialog";
 
 const promptTemplates = [
   { label: "Alle Playlists mischen", request: "Mix aus allen Playlists" },
@@ -30,6 +31,7 @@ function App() {
   const [removedTrackIds, setRemovedTrackIds] = useState<string[]>([]);
   const [playlistName, setPlaylistName] = useState("Smart Shuffle");
   const [playlistUrl, setPlaylistUrl] = useState("");
+  const [legalPage, setLegalPage] = useState<LegalPage | null>(null);
   const callbackHandled = useRef(false);
 
   const rankedTracks = useMemo(() => analysis ? rankCandidates(analysis, {
@@ -470,8 +472,17 @@ function App() {
 
       <footer className="footer-note">
         <p>Spotify liefert keine vollständigen lebenslangen Hörverläufe oder Wiedergabezähler. Der kostenlose Wunschfilter erkennt russische Musik nur näherungsweise anhand kyrillischer Schrift; Stimmungen und Genres werden nicht zuverlässig erkannt.</p>
+        <nav className="footer-links" aria-label="Rechtliche Informationen">
+          <button type="button" className="footer-link" onClick={() => setLegalPage("impressum")}>
+            Impressum
+          </button>
+          <button type="button" className="footer-link" onClick={() => setLegalPage("datenschutz")}>
+            Datenschutzerklärung
+          </button>
+        </nav>
         <span>SMART SHUFFLE <span aria-hidden="true">✳</span></span>
       </footer>
+      <LegalDialog page={legalPage} onClose={() => setLegalPage(null)} />
     </main>
   );
 }
