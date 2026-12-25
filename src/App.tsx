@@ -46,7 +46,8 @@ function App() {
     [rankedTracks, removedTrackIds, trackCount]
   );
   const requestHint = analysis ? getLocalRequestHint(request, analysis) : getLocalRequestHint(request);
-  const hasPromptWarning = requestHint.startsWith("Teilweise verstanden")
+  const hasPromptWarning = requestHint.startsWith("Näherungsweise gefiltert")
+    || requestHint.startsWith("Teilweise verstanden")
     || requestHint.startsWith("Nicht verstanden");
 
   useEffect(() => {
@@ -330,7 +331,7 @@ function App() {
                   maxLength={160}
                   value={request}
                   onChange={(event) => changeRequest(event.target.value)}
-                  placeholder="z. B. Mix aus allen Playlists, nur russische Lieder oder Deutscher Rap"
+                  placeholder="z. B. deutsche Songs, English Pop, Russisch oder Deutscher Rap"
                 />
               </label>
               <p className={`source-note ${hasPromptWarning ? "request-warning" : ""}`} role="status">

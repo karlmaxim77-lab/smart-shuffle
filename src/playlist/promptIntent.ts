@@ -18,6 +18,8 @@ export interface PromptIntent {
   };
   filters: {
     russianOnly: boolean;
+    language?: "de" | "en" | "ru";
+    genreTerms?: string[];
     artistName?: string;
     titleIncludes?: string;
     unavailableGenreOrMood?: boolean;
@@ -57,6 +59,19 @@ const fillers = new Set([
   "german", "germany", "russisch", "russische", "russischen", "russian", "russia",
   "artist:", "title:", "titel:"
 ]);
+
+export const genreMatchers = [
+  { name: "rap", aliases: ["rap", "hiphop", "hip", "hop"] },
+  { name: "pop", aliases: ["pop"] },
+  { name: "rock", aliases: ["rock"] },
+  { name: "metal", aliases: ["metal"] },
+  { name: "jazz", aliases: ["jazz"] },
+  { name: "techno", aliases: ["techno", "edm", "electronic"] },
+  { name: "indie", aliases: ["indie"] },
+  { name: "country", aliases: ["country"] },
+  { name: "soul", aliases: ["soul", "rnb"] },
+  { name: "classical", aliases: ["classical", "klassik"] }
+] as const;
 
 function normalize(value: string): string {
   return value
@@ -160,6 +175,14 @@ function parseLocalPrompt(
     || (hasAlias(tokens, ["hip"]) && hasAlias(tokens, ["hop"]))
     || compoundGermanRap;
   const germanRequest = hasAlias(tokens, ["deutsch", "german", "germany"]) || compoundGermanRap;
+  const englishRequest = hasAlias(tokens, ["english", "englisch"]);
+  const detectedGenres = genreMatchers
+    .filter((genre) => hasAlias(tokens, genre.aliases))
+    .map((genre) => genre.name);
+  const genreTerms = unique([
+    ...detectedGenres,
+    ...(rapRequest ? ["rap"] : [])
+  ]);
   const russianRequest = hasAlias(tokens, ["russisch", "russian", "russia"])
     || tokens.some((token) => token.startsWith("русск"));
   const gymRequest = hasAlias(tokens, ["gym", "fitness", "workout", "training"]);
@@ -216,21 +239,25 @@ function parseLocalPrompt(
     }
   }
 
-  const hasGenreRequest = germanRequest || rapRequest;
+  const hasGenreRequest = germanRequest || englishRequest || russianRequest || genreTerms.length > 0;
   const gymAliases = ["gym", "fitness", "workout", "training"];
   const matchingPlaylists = playlists.filter((playlist) => {
     const nameTokens = normalize(playlist.name).split(/\s+/u);
     if (hasGenreRequest) {
-      const hasRap = !rapRequest || nameTokens.some((token) =>
-        matchesAlias(token, ["rap", "hiphop"])
-      ) || (germanRequest && nameTokens.some((token) => matchesAlias(token, ["deutschrap"])));
+      const hasGenres = genreTerms.every((genre) => {
+        const aliases = genreMatchers.find((matcher) => matcher.name === genre)?.aliases ?? [genre];
+        return nameTokens.some((token) => aliases.some((alias) => matchesAlias(token, [alias])));
+      });
       const hasGerman = !germanRequest || nameTokens.some((token) =>
         matchesAlias(token, ["deutsch", "german", "germany"])
       ) || (compoundGermanRap && nameTokens.some((token) => matchesAlias(token, ["deutschrap"])));
+      const hasEnglish = !englishRequest || nameTokens.some((token) =>
+        matchesAlias(token, ["english", "england"])
+      );
       const hasRussian = !russianRequest || nameTokens.some((token) =>
         matchesAlias(token, ["russisch", "russian", "russia"])
-      );
-      return hasRap && hasGerman && hasRussian;
+      ) || nameTokens.some((token) => token.startsWith("русск"));
+      return hasGenres && hasGerman && hasEnglish && hasRussian;
     }
     return gymRequest && gymAliases.some((alias) =>
       nameTokens.some((token) => matchesAlias(token, [alias]))
@@ -258,8 +285,22 @@ function parseLocalPrompt(
       understood.push(`passende Playlist-Namen: ${matchingPlaylists.map((playlist) => playlist.name).join(", ")}`);
       notApplied.push("Genre/Sprache wird nicht für jeden Song geprüft; alle angeforderten Playlists bleiben ausgewählt");
     } else {
-      understood.push(`Wunsch nach ${[germanRequest ? "deutscher Sprache" : "", rapRequest ? "Rap" : ""].filter(Boolean).join(" und ")}`);
-      notApplied.push("Sprache/Genre lassen sich ohne passende, kuratierte Playlist nicht zuverlässig aus Spotify-Daten filtern");
+      const requestedDescription = [
+        germanRequest ? "deutschen Songs" : "",
+        englishRequest ? "englischen Songs" : "",
+        russianRequest ? "russischen Songs" : "",
+        ...genreTerms.map((genre) => genreMatchers.find((matcher) => matcher.name === genre)?.name ?? genre)
+      ].filter(Boolean);
+      understood.push(`Näherungsweise gesucht nach ${requestedDescription.join(" und ")}`);
+      understood.push("alle geladenen Playlists, Lieblingssongs, Top-Tracks und Künstler-Vorschläge werden als Suchpool einbezogen");
+      notApplied.push("Spotify liefert kein exaktes Sprach-Feld und keine verlässlichen Genre-Daten; Treffer sind nur Näherungen");
+      sources = {
+        mode: "all-sources",
+        includeSavedTracks: true,
+        includeArtistTracks: true,
+        playlistIds: playlists.map((playlist) => playlist.id),
+        playlistNames: []
+      };
     }
   }
 
@@ -309,9 +350,10 @@ function parseLocalPrompt(
     "lieblingslied", "vergessen", "vergessene", "forgotten", "lange", "long", "while",
     "lately", "recently", "not", "nicht", "haven", "never", "played", "listened",
     "heard", "gehort", "gehoert", "top", "artist", "artists", "kunstler", "entdeckung",
-    "recommendation", "rap", "hiphop", "deutsch", "german", "germany", "russisch",
+    "recommendation", "rap", "hiphop", "deutsch", "german", "germany", "english", "englisch", "russisch",
     "russian", "russia", "gym", "fitness", "workout", "training", "energiegeladen",
     "energie", "energetic", "upbeat", "motivation", "motivating", "motivierend",
+    ...genreMatchers.flatMap((genre) => [...genre.aliases]),
     "artist:", "title:", "titel:"
   ];
   const queryTokens = new Set([
@@ -358,6 +400,10 @@ function parseLocalPrompt(
     sources,
     filters: {
       russianOnly: russianRequest,
+      ...(germanRequest ? { language: "de" as const } : {}),
+      ...(englishRequest ? { language: "en" as const } : {}),
+      ...(russianRequest ? { language: "ru" as const } : {}),
+      ...(genreTerms.length > 0 ? { genreTerms } : {}),
       ...(unavailableGenreOrMood ? { unavailableGenreOrMood: true } : {}),
       ...(artistName ? { artistName } : {}),
       ...(titleIncludes ? { titleIncludes } : {})
