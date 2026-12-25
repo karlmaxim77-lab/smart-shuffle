@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://karlmaxim77-lab.github.io/smart-shuffle/sitemap.xml

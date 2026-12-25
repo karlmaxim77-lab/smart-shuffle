@@ -12,6 +12,14 @@ export interface RankingOptions {
   request?: string;
 }
 
+export interface PromptSources {
+  includeSavedTracks: boolean;
+  includeArtistTracks: boolean;
+  playlistIds: string[];
+  matchedByPlaylistName: boolean;
+  matchedPlaylistNames: string[];
+}
+
 function normalize(value: string): string {
   return value
     .normalize("NFKD")
@@ -42,18 +50,121 @@ function isRussianRequest(request: string): boolean {
 function isOnlyRussianRequest(request: string): boolean {
   const remaining = normalize(request)
     .replace(/\b(?:russian|russisch\p{L}*|русск\p{L}*)\b/gu, " ")
-    .replace(/\b(?:nur|lied\p{L}*|song\p{L}*|track\p{L}*|musik|bitte|mach\p{L}*|erstelle\p{L}*|eine|playlist|playlists|fur|and|nimm|finde|only)\b/gu, " ")
+    .replace(/\b(?:nur|lied\p{L}*|song\p{L}*|track\p{L}*|musik|bitte|mach\p{L}*|erstelle\p{L}*|eine|playlist\p{L}*|fur|and|nimm|finde|only|mix\p{L}*|misch\p{L}*|kombinier\p{L}*|aus|alle|allen|all|samtliche|andere|anderen|mit|plus|und|lieblingssong\p{L}*|lieblingslied\p{L}*|favorit\p{L}*|gespeichert\p{L}*|top|kunstler\p{L}*|artist\p{L}*|konto|spotify)\b/gu, " ")
     .trim();
   return remaining.length === 0;
 }
 
-export function getLocalRequestHint(request: string): string {
+function requestTerms(request: string): string[] {
+  const ignored = new Set([
+    "nur", "only", "song", "songs", "lied", "lieder", "track", "tracks", "musik", "music",
+    "bitte", "mach", "mache", "erstelle", "erstell", "eine", "einen", "einem", "aus",
+    "alle", "allen", "all", "samtliche", "andere", "anderen", "playlist", "playlists",
+    "playlisten", "mix", "mixe", "mischen", "mische", "kombiniere", "kombinieren", "mit",
+    "und", "plus", "mein", "meine", "meinen", "meiner", "dein", "deine", "deinen", "deiner",
+    "spotify", "konto", "favoriten", "lieblingssongs", "lieblingssong", "lieblingslieder",
+    "lieblingslied", "gespeicherte", "gespeicherten"
+  ]);
+  const terms = normalize(request).split(/\s+/u)
+    .filter((term) => term.length > 1 && !ignored.has(term));
+  return terms.flatMap((term) => {
+    if (term === "deutschrap") {
+      return ["deutsch", "rap"];
+    }
+    if (term === "russischrap") {
+      return ["russisch", "rap"];
+    }
+    const stem = term.replace(/(?:en|er|e|es|s)$/u, "");
+    return [stem.length >= 3 ? stem : term];
+  });
+}
+
+function playlistNameMatches(terms: string[], playlistName: string): boolean {
+  const nameTerms = normalize(playlistName).split(/\s+/u)
+    .map((term) => term.replace(/(?:en|er|e|es|s)$/u, ""));
+  const normalizedName = normalize(playlistName);
+  return terms.every((term) =>
+    nameTerms.includes(term) || normalizedName.includes(term)
+  );
+}
+
+export function getPromptSources(request: string, analysis: PlaylistAnalysis): PromptSources | null {
+  const normalizedRequest = normalize(request);
+  if (!normalizedRequest) {
+    return null;
+  }
+
+  const includeSavedTracks = /\b(?:lieblingssong\p{L}*|lieblingslied\p{L}*|favorit\p{L}*|liked songs?|gespeichert\p{L}*)\b/u.test(normalizedRequest);
+  const includeArtistTracks = /\b(?:top kunstler\p{L}*|top artists?|entdeckung\p{L}*)\b/u.test(normalizedRequest);
+  const mentionsPlaylists = /\bplaylist\p{L}*\b/u.test(normalizedRequest);
+  const asksForAllPlaylists = mentionsPlaylists && (
+    /\b(?:alle|allen|all|samtliche|andere|anderen)\b.{0,40}\bplaylist\p{L}*\b/u.test(normalizedRequest)
+    || /\bplaylist\p{L}*\b.{0,40}\b(?:alle|all|samtliche)\b/u.test(normalizedRequest)
+    || (/\bplaylists\b|\bplaylisten\b/u.test(normalizedRequest)
+      && /\b(?:mix\p{L}*|misch\p{L}*|kombinier\p{L}*|aus)\b/u.test(normalizedRequest))
+  );
+
+  if (asksForAllPlaylists || includeSavedTracks || includeArtistTracks) {
+    return {
+      includeSavedTracks,
+      includeArtistTracks,
+      playlistIds: asksForAllPlaylists ? analysis.playlists.map((playlist) => playlist.id) : [],
+      matchedByPlaylistName: false,
+      matchedPlaylistNames: []
+    };
+  }
+
+  if (/(?:\bvon\b|artist\s*:|(?:titel|title|track|song)\s*:)/iu.test(request)) {
+    return null;
+  }
+
+  const terms = requestTerms(request);
+  if (terms.length === 0) {
+    return null;
+  }
+
+  const matches = analysis.playlists.filter((playlist) =>
+    playlistNameMatches(terms, playlist.name)
+  );
+  if (matches.length === 0) {
+    return null;
+  }
+
+  return {
+    includeSavedTracks: false,
+    includeArtistTracks: false,
+    playlistIds: matches.map((playlist) => playlist.id),
+    matchedByPlaylistName: true,
+    matchedPlaylistNames: matches.map((playlist) => playlist.name)
+  };
+}
+
+function isSourceOnlyRequest(request: string): boolean {
+  const remaining = normalize(request)
+    .replace(/\b(?:mix\p{L}*|misch\p{L}*|kombinier\p{L}*|aus|alle|allen|all|samtliche|andere|anderen|playlist\p{L}*|spotify|konto|mit|und|plus|lieblingssong\p{L}*|lieblingslied\p{L}*|favorit\p{L}*|liked|songs?|gespeichert\p{L}*|top|kunstler\p{L}*|artists?|entdeckung\p{L}*|nur|eine|meine|meinen|meiner|mein|deine|deinen|deiner|dein|bitte|mach\p{L}*|mache|erstelle\p{L}*|erstell\p{L}*)\b/gu, " ")
+    .trim();
+  return remaining.length === 0;
+}
+
+export function getLocalRequestHint(request: string, analysis?: PlaylistAnalysis): string {
   const value = request.trim();
   if (!value) {
     return "Kostenloser lokaler Filter, kein externer KI-Dienst.";
   }
+  const promptSources = analysis ? getPromptSources(value, analysis) : null;
+  if (promptSources?.matchedByPlaylistName) {
+    return `Wunsch als Quell-Playlist erkannt: ${promptSources.matchedPlaylistNames.join(", ")}. Die Titel werden aus diesen Playlists genommen; die App kann deren Inhalt nicht selbst nach Genre oder Sprache pruefen.`;
+  }
   if (isRussianRequest(value) && isOnlyRussianRequest(value)) {
     return "Russisch wird nur über kyrillische Schrift angenähert; andere kyrillische Sprachen können dabei sein und lateinische Schreibweisen fehlen.";
+  }
+  if (promptSources && isSourceOnlyRequest(value)) {
+    const sources = [
+      promptSources.includeSavedTracks ? "Lieblingssongs" : "",
+      promptSources.playlistIds.length > 0 ? `${promptSources.playlistIds.length} Playlist(s)` : "",
+      promptSources.includeArtistTracks ? "Top-Künstler" : ""
+    ].filter(Boolean);
+    return `Quellenwunsch erkannt: ${sources.join(" plus ") || "keine Quellen"}. Die Vorschau verwendet nur diese Quellen.`;
   }
   if (!isRussianRequest(value) && /(?:\bvon\b|artist\s*:)\s*.+/iu.test(value)) {
     return "Der lokale Filter sucht den genannten Künstlernamen in deinen Titeln.";
@@ -64,9 +175,12 @@ export function getLocalRequestHint(request: string): string {
   return "Wunsch nicht verstanden: Der lokale Filter kann diese Sprache-/Genre-Kombination nicht sicher erkennen. Es werden deshalb keine ungefilterten Titel angezeigt.";
 }
 
-function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
+function matchesLocalRequest(track: SpotifyTrack, request: string, promptSources: PromptSources | null): boolean {
   const value = request.trim();
   if (!value) {
+    return true;
+  }
+  if (promptSources?.matchedByPlaylistName) {
     return true;
   }
   if (isRussianRequest(value)) {
@@ -87,7 +201,7 @@ function matchesLocalRequest(track: SpotifyTrack, request: string): boolean {
     return normalize(track.name).includes(normalize(titleMatch[1]));
   }
 
-  return false;
+  return Boolean(promptSources && isSourceOnlyRequest(value));
 }
 
 export function rankCandidates(
@@ -98,13 +212,20 @@ export function rankCandidates(
   const topTrackKeys = new Set(analysis.topTracks.map(trackKey));
   const topArtistIds = new Set(analysis.topArtists.map((artist) => artist.id));
   const savedTrackKeys = new Set(analysis.savedTracks.map(trackKey));
-  const selectedPlaylistIds = options.playlistIds === undefined
+  const promptSources = getPromptSources(options.request ?? "", analysis);
+  const selectedPlaylistIds = promptSources
+    ? new Set(promptSources.playlistIds)
+    : options.playlistIds === undefined
     ? undefined
     : new Set(options.playlistIds);
   const candidates = new Map<string, SpotifyTrack>();
   const candidateSources = [
-    ...(options.includeArtistTracks === false ? [] : analysis.artistTracks),
-    ...(options.includeSavedTracks === false ? [] : analysis.savedTracks),
+    ...(promptSources
+      ? promptSources.includeArtistTracks ? analysis.artistTracks : []
+      : options.includeArtistTracks === false ? [] : analysis.artistTracks),
+    ...(promptSources
+      ? promptSources.includeSavedTracks ? analysis.savedTracks : []
+      : options.includeSavedTracks === false ? [] : analysis.savedTracks),
     ...analysis.playlists
       .filter((playlist) => selectedPlaylistIds === undefined || selectedPlaylistIds.has(playlist.id))
       .flatMap((playlist) => playlist.tracks)
@@ -132,6 +253,6 @@ export function rankCandidates(
 
       return { ...track, score, reason };
     })
-    .filter((track) => matchesLocalRequest(track, options.request ?? ""))
+    .filter((track) => matchesLocalRequest(track, options.request ?? "", promptSources))
     .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
 }

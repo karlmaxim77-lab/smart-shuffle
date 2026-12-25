@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { analyzeSpotifyLibrary, createPublicPlaylist } from "./spotify/api";
 import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spotify/auth";
-import { getLocalRequestHint, rankCandidates } from "./playlist/ranking";
+import { getLocalRequestHint, getPromptSources, rankCandidates } from "./playlist/ranking";
 import type { PlaylistAnalysis } from "./spotify/types";
 
 const clientId = import.meta.env.VITE_SPOTIFY_CLIENT_ID?.trim() ?? "";
@@ -115,6 +115,20 @@ function App() {
       : [...current, playlistId]);
   }
 
+  function changeRequest(value: string): void {
+    setRequest(value);
+    if (!analysis) {
+      return;
+    }
+
+    const promptSources = getPromptSources(value, analysis);
+    if (promptSources) {
+      setIncludeSavedTracks(promptSources.includeSavedTracks);
+      setIncludeArtistTracks(promptSources.includeArtistTracks);
+      setSelectedPlaylistIds(promptSources.playlistIds);
+    }
+  }
+
   return (
     <main className="page-shell">
       <header className="topbar">
@@ -127,12 +141,11 @@ function App() {
 
       <section className="hero">
         <div className="hero-copy">
-          <p className="eyebrow"><span className="pulse-dot" /> MUSIK, DIE NOCH NEU FÜR DICH IST</p>
-          <h1>Dein Sound.<br /><span>Neue Seiten.</span></h1>
+          <p className="eyebrow"><span className="pulse-dot" /> SPOTIFY PLAYLIST GENERATOR</p>
+          <h1>Dein Sound.<br /><span>Neue Musik.</span></h1>
           <p className="hero-description">
-            Wir analysieren deine Lieblingssongs und zugänglichen Playlists,
-            entdecken passende Titel und lassen dich selbst Quellen und Wünsche
-            für deine nächste Playlist auswählen.
+            Entdecke passende Songs aus deinen Spotify-Lieblingssongs und Playlists.
+            Wähle deine Quellen, prüfe die Vorschau und erstelle deinen eigenen Mix.
           </p>
           <div className="hero-actions">
             {!connected ? (
@@ -267,17 +280,27 @@ function App() {
                   <p className="source-note">Spotify hat keine Playlists für dieses Konto zurückgegeben.</p>
                 )}
               </details>
+              <p className="active-sources" aria-live="polite">
+                <strong>Aktive Quellen:</strong>{" "}
+                {[
+                  includeSavedTracks ? `Lieblingssongs (${analysis.savedTracks.length})` : "",
+                  ...analysis.playlists
+                    .filter((playlist) => selectedPlaylistIds.includes(playlist.id))
+                    .map((playlist) => `${playlist.name} (${playlist.tracks.length})`),
+                  includeArtistTracks ? "neue Titel deiner Top-Künstler" : ""
+                ].filter(Boolean).join(", ") || "keine ausgewählt"}
+              </p>
               <label className="request-control">
                 <span>Dein Playlist-Wunsch</span>
                 <textarea
                   maxLength={160}
                   value={request}
-                  onChange={(event) => setRequest(event.target.value)}
-                  placeholder="z. B. nur russische Lieder, von Künstlername oder titel: Stichwort"
+                  onChange={(event) => changeRequest(event.target.value)}
+                  placeholder="z. B. Mix aus allen Playlists, nur russische Lieder oder Deutscher Rap"
                 />
               </label>
-              <p className={`source-note ${request && getLocalRequestHint(request).startsWith("Wunsch nicht verstanden") ? "request-warning" : ""}`} role="status">
-                {getLocalRequestHint(request)}
+              <p className={`source-note ${request && getLocalRequestHint(request, analysis).startsWith("Wunsch nicht verstanden") ? "request-warning" : ""}`} role="status">
+                {getLocalRequestHint(request, analysis)}
               </p>
             </div>
           )}
@@ -356,7 +379,7 @@ function App() {
               <p>{isAnalyzing
                 ? "Wir laden Lieblingssongs, Playlists und deine Hörsignale..."
                 : analysis
-                  ? request && getLocalRequestHint(request).startsWith("Wunsch nicht verstanden")
+                  ? request && getLocalRequestHint(request, analysis).startsWith("Wunsch nicht verstanden")
                     ? "Dieser Wunsch wird lokal nicht sicher erkannt. Es werden keine ungefilterten Songs angezeigt."
                     : "Keine Titel passen zu dieser Quellenauswahl oder diesem Wunsch. Ändere die Filter und versuche es erneut."
                   : "Verbunden! Starte die Analyse, um dein Spotify-Konto zu laden."}</p>
