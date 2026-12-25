@@ -141,12 +141,11 @@ function App() {
 
       <section className="hero">
         <div className="hero-copy">
-          <p className="eyebrow"><span className="pulse-dot" /> MUSIK, DIE NOCH NEU FÜR DICH IST</p>
-          <h1>Dein Sound.<br /><span>Neue Seiten.</span></h1>
+          <p className="eyebrow"><span className="pulse-dot" /> SPOTIFY PLAYLIST GENERATOR</p>
+          <h1>Dein Sound.<br /><span>Neue Musik.</span></h1>
           <p className="hero-description">
-            Wir analysieren deine Lieblingssongs und zugänglichen Playlists,
-            entdecken passende Titel und lassen dich selbst Quellen und Wünsche
-            für deine nächste Playlist auswählen.
+            Entdecke passende Songs aus deinen Spotify-Lieblingssongs und Playlists.
+            Wähle deine Quellen, prüfe die Vorschau und erstelle deinen eigenen Mix.
           </p>
           <div className="hero-actions">
             {!connected ? (
@@ -281,6 +280,16 @@ function App() {
                   <p className="source-note">Spotify hat keine Playlists für dieses Konto zurückgegeben.</p>
                 )}
               </details>
+              <p className="active-sources" aria-live="polite">
+                <strong>Aktive Quellen:</strong>{" "}
+                {[
+                  includeSavedTracks ? `Lieblingssongs (${analysis.savedTracks.length})` : "",
+                  ...analysis.playlists
+                    .filter((playlist) => selectedPlaylistIds.includes(playlist.id))
+                    .map((playlist) => `${playlist.name} (${playlist.tracks.length})`),
+                  includeArtistTracks ? "neue Titel deiner Top-Künstler" : ""
+                ].filter(Boolean).join(", ") || "keine ausgewählt"}
+              </p>
               <label className="request-control">
                 <span>Dein Playlist-Wunsch</span>
                 <textarea
