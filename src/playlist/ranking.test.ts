@@ -176,12 +176,69 @@ describe("rankCandidates", () => {
     expect(result.map((item) => item.id)).toEqual(["russian"]);
   });
 
-  it("does not leave unfiltered tracks when a language and genre request is unsupported", () => {
+  it("falls back to the best available tracks for an unsupported language and genre request", () => {
     const result = rankCandidates(analysis({
       artistTracks: [track("one"), track("two")]
     }), { request: "nur deutsche Rap Songs" });
 
-    expect(result).toEqual([]);
+    expect(result.map((item) => item.id)).toEqual(["one", "two"]);
+    expect(result[0].reasonTags).toContain("Näherungsweise gefiltert");
+  });
+
+  it("best-effort matches German songs and expands beyond the selected playlist", () => {
+    const germanSong = {
+      ...track("german-song", "german-artist"),
+      name: "Nacht und Tag"
+    };
+    const unrelatedSong = {
+      ...track("unrelated-song", "other-artist"),
+      name: "The Blue Sky"
+    };
+    const songFromUnselectedPlaylist = {
+      ...track("unselected-german-song", "german-artist"),
+      name: "Abendlicht"
+    };
+    const topTrack = {
+      ...track("german-top-track", "german-artist"),
+      name: "Morgen kommt"
+    };
+    const data = analysis({
+      topArtists: [{ id: "german-artist", name: "Band", genres: ["german pop"] }],
+      topTracks: [topTrack],
+      savedTracks: [germanSong],
+      playlists: [
+        { id: "gym", name: "Gym", tracks: [unrelatedSong] },
+        { id: "other", name: "Sommer", tracks: [songFromUnselectedPlaylist] }
+      ]
+    });
+    const result = rankCandidates(data, {
+      request: "nur deutsche songs",
+      includeSavedTracks: false,
+      includeArtistTracks: false,
+      playlistIds: ["gym"]
+    });
+
+    expect(result.map((item) => item.id).sort())
+      .toEqual(["german-song", "german-top-track", "unselected-german-song"]);
+    expect(result[0].reasonTags).toContain("Näherungsweise gefiltert");
+    expect(getLocalRequestHint("nur deutsche songs", data))
+      .toContain("Näherungsweise gefiltert nach: deutsche Songs");
+  });
+
+  it("best-effort matches a genre against artist genres", () => {
+    const rapTrack = {
+      ...track("rap", "rap-artist"),
+      artists: [{ id: "rap-artist", name: "Rap Artist", genres: ["hip hop"] }]
+    };
+    const popTrack = {
+      ...track("pop", "pop-artist"),
+      artists: [{ id: "pop-artist", name: "Pop Artist", genres: ["pop"] }]
+    };
+    const result = rankCandidates(analysis({ savedTracks: [rapTrack, popTrack] }), {
+      request: "nur rap"
+    });
+
+    expect(result.map((item) => item.id)).toEqual(["rap"]);
   });
 
   it("uses a matching curated playlist as the source for a genre request", () => {
@@ -235,19 +292,20 @@ describe("rankCandidates", () => {
     expect(result).toEqual([]);
   });
 
-  it("does not return unrelated tracks for a genre request without a matching playlist", () => {
+  it("shows the best available candidates for a genre request without a matching playlist", () => {
     const result = rankCandidates(analysis({
       playlists: [{ id: "pop", name: "Pop", tracks: [track("pop")] }]
     }), { request: "nur deutsche Rap Songs" });
 
-    expect(result).toEqual([]);
+    expect(result.map((item) => item.id)).toEqual(["pop"]);
+    expect(result[0].reasonTags).toContain("Näherungsweise gefiltert");
   });
 
-  it("does not apply the Cyrillic heuristic to a mixed Russian and genre request", () => {
+  it("uses a best-effort fallback for mixed Russian and genre requests", () => {
     const result = rankCandidates(analysis({
       artistTracks: [{ ...track("russian"), name: "Привет" }]
     }), { request: "russisch rap" });
 
-    expect(result).toEqual([]);
+    expect(result.map((item) => item.id)).toEqual(["russian"]);
   });
 });

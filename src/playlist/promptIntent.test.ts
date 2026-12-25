@@ -55,7 +55,25 @@ describe("parsePromptIntent", () => {
 
     expect(intent.status).toBe("partial");
     expect(intent.filters.unavailableGenreOrMood).toBe(true);
-    expect(intent.notApplied.join(" ")).toContain("nicht zuverlässig");
+    expect(intent.notApplied.join(" ")).toContain("keine verlässlichen Genre-Daten");
+  });
+
+  it("recognizes German and English language requests without a curated playlist", () => {
+    const german = parsePromptIntent("nur deutsche songs", []);
+    const english = parsePromptIntent("only English songs", []);
+    const russian = parsePromptIntent("nur russische songs", []);
+
+    expect(german.status).toBe("partial");
+    expect(german.filters.language).toBe("de");
+    expect(german.sources.mode).toBe("all-sources");
+    expect(german.sources.includeSavedTracks).toBe(true);
+    expect(german.sources.includeArtistTracks).toBe(true);
+    expect(english.filters.language).toBe("en");
+    expect(english.sources.mode).toBe("all-sources");
+    expect(russian.filters.language).toBe("ru");
+    expect(russian.sources.mode).toBe("all-sources");
+    expect(russian.sources.includeSavedTracks).toBe(true);
+    expect(russian.sources.includeArtistTracks).toBe(true);
   });
 
   it("fails clearly when no part of the prompt is recognized", () => {

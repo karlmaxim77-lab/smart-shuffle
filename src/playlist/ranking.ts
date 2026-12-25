@@ -1,5 +1,5 @@
 import type { PlaylistAnalysis, SpotifyTrack } from "../spotify/types";
-import { parsePromptIntent, type PromptIntent } from "./promptIntent";
+import { genreMatchers, parsePromptIntent, type PromptIntent } from "./promptIntent";
 
 export interface RankedTrack extends SpotifyTrack {
   score: number;
@@ -71,6 +71,21 @@ export function getLocalRequestHint(request: string, analysis?: PlaylistAnalysis
   if (intent.status === "unrecognized") {
     return `Nicht verstanden: „${value}“. Es wurden keine Prompt-Filter angewendet.`;
   }
+  if (intent.filters.unavailableGenreOrMood
+    && (intent.filters.language || intent.filters.genreTerms?.length)) {
+    const criteria = [
+      intent.filters.language === "de" ? "deutsche Songs" : "",
+      intent.filters.language === "en" ? "englische Songs" : "",
+      intent.filters.language === "ru" ? "russische Songs" : "",
+      ...(intent.filters.genreTerms ?? []).map((genre) =>
+        genre.charAt(0).toLocaleUpperCase("de") + genre.slice(1)
+      )
+    ].filter(Boolean);
+    const russianNote = intent.filters.language === "ru"
+      ? " Kyrillische Schrift wird als Näherung verwendet; andere kyrillische Sprachen können vorkommen."
+      : "";
+    return `Näherungsweise gefiltert nach: ${criteria.join(", ")}. Spotify liefert kein exaktes Sprach-Feld und keine verlässlichen Genre-Daten.${russianNote} Zur Suche werden automatisch alle geladenen Playlists, Lieblingssongs, Top-Tracks und Künstler-Vorschläge einbezogen; die Treffer sind Näherungen.`;
+  }
   if (intent.status === "partial") {
     const historyNote = intent.notApplied.some((note) => note.includes("längerer Zeitraum"))
       ? " Spotify bietet keinen vollständigen Hörverlauf."
@@ -83,11 +98,11 @@ export function getLocalRequestHint(request: string, analysis?: PlaylistAnalysis
   return `Verstanden: ${intent.understood.join("; ")}.`;
 }
 
-function matchesPromptIntent(track: SpotifyTrack, intent: PromptIntent): boolean {
-  if (intent.status === "unrecognized" || intent.filters.unavailableGenreOrMood) {
+function matchesPromptIntent(track: SpotifyTrack, intent: PromptIntent, bestEffort: boolean): boolean {
+  if (intent.status === "unrecognized" || (intent.filters.unavailableGenreOrMood && !bestEffort)) {
     return false;
   }
-  if (intent.filters.russianOnly && !/\p{Script=Cyrillic}/u.test(trackText(track))) {
+  if (intent.filters.russianOnly && !bestEffort && !/\p{Script=Cyrillic}/u.test(trackText(track))) {
     return false;
   }
   if (intent.filters.artistName) {
@@ -103,6 +118,66 @@ function matchesPromptIntent(track: SpotifyTrack, intent: PromptIntent): boolean
   return true;
 }
 
+const languageMarkers: Record<"de" | "en", string[]> = {
+  de: ["der", "die", "das", "und", "ich", "du", "dich", "nicht", "liebe", "mein", "meine", "wir", "bist", "sind", "leben", "für", "fur", "mit", "wieder"],
+  en: ["the", "and", "you", "your", "love", "baby", "my", "dont", "for", "with", "night", "heart", "me", "we", "is", "are"]
+};
+
+function containsMetadataTerm(value: string, term: string): boolean {
+  const normalizedValue = normalize(value);
+  const normalizedTerm = normalize(term);
+  return normalizedValue.split(/\s+/u).some((token) =>
+    token === normalizedTerm || (normalizedTerm === "rap" && token.endsWith("rap"))
+  );
+}
+
+function bestEffortEvidence(
+  track: SpotifyTrack,
+  sources: string[],
+  intent: PromptIntent,
+  topArtistGenres: Map<string, string[]>
+): number {
+  const artistGenres = [
+    ...track.artists.flatMap((artist) => artist.genres ?? []),
+    ...track.artists.flatMap((artist) => topArtistGenres.get(artist.id) ?? [])
+  ];
+  const genreMetadata = artistGenres.join(" ");
+  const trackMetadata = trackText(track);
+  const playlistMetadata = sources
+    .filter((source) => source.startsWith("Playlist "))
+    .join(" ");
+  const searchableText = `${trackMetadata} ${playlistMetadata}`;
+  let evidence = 0;
+
+  if (intent.filters.language === "de") {
+    const hasLanguageEvidence = artistGenres.some((genre) =>
+      containsMetadataTerm(genre, "german") || containsMetadataTerm(genre, "deutsch")
+    ) || languageMarkers.de.some((term) => containsMetadataTerm(searchableText, term))
+      || /[äöüß]/iu.test(trackMetadata);
+    evidence += hasLanguageEvidence ? 1 : 0;
+  } else if (intent.filters.language === "en") {
+    const hasLanguageEvidence = artistGenres.some((genre) =>
+      containsMetadataTerm(genre, "english")
+    ) || languageMarkers.en.some((term) => containsMetadataTerm(searchableText, term));
+    evidence += hasLanguageEvidence ? 1 : 0;
+  } else if (intent.filters.language === "ru") {
+    const hasLanguageEvidence = artistGenres.some((genre) =>
+      containsMetadataTerm(genre, "russian")
+    ) || /\p{Script=Cyrillic}/u.test(searchableText);
+    evidence += hasLanguageEvidence ? 1 : 0;
+  }
+
+  for (const genre of intent.filters.genreTerms ?? []) {
+    const aliases = genreMatchers.find((matcher) => matcher.name === genre)?.aliases ?? [genre];
+    const hasGenreEvidence = aliases.some((alias) =>
+      containsMetadataTerm(genreMetadata, alias) || containsMetadataTerm(searchableText, alias)
+    );
+    evidence += hasGenreEvidence ? 1 : 0;
+  }
+
+  return evidence;
+}
+
 export function rankCandidates(
   analysis: PlaylistAnalysis,
   options: RankingOptions = {}
@@ -114,9 +189,14 @@ export function rankCandidates(
   const artistTrackKeys = new Set(analysis.artistTracks.map(trackKey));
   const noveltyPreference = Math.max(0, Math.min(100, options.noveltyPreference ?? 50));
   const promptIntent = parsePromptIntent(options.request ?? "", analysis.playlists);
+  const bestEffort = Boolean(promptIntent.filters.unavailableGenreOrMood
+    && (promptIntent.filters.language || promptIntent.filters.genreTerms?.length));
   if (promptIntent.status === "unrecognized") {
     return [];
   }
+  const topArtistGenres = new Map(
+    analysis.topArtists.map((artist) => [artist.id, artist.genres ?? []])
+  );
 
   const usesPromptSources = promptIntent.sources.mode !== "manual";
   const selectedPlaylistIds = usesPromptSources
@@ -141,7 +221,10 @@ export function rankCandidates(
         : analysis.savedTracks.map((track) => ({ track, source: "Lieblingssongs" }))),
     ...analysis.playlists
       .filter((playlist) => selectedPlaylistIds === undefined || selectedPlaylistIds.has(playlist.id))
-      .flatMap((playlist) => playlist.tracks.map((track) => ({ track, source: `Playlist ${playlist.name}` })))
+      .flatMap((playlist) => playlist.tracks.map((track) => ({ track, source: `Playlist ${playlist.name}` }))),
+    ...(bestEffort
+      ? analysis.topTracks.map((track) => ({ track, source: "Deine Top-Tracks" }))
+      : [])
   ];
   const candidates = new Map<string, { track: SpotifyTrack; sources: string[] }>();
 
@@ -160,7 +243,7 @@ export function rankCandidates(
     }
   }
 
-  return [...candidates.values()]
+  const rankedCandidates = [...candidates.values()]
     .map(({ track, sources }) => {
       const key = trackKey(track);
       const isTopTrack = topTrackKeys.has(key);
@@ -184,18 +267,29 @@ export function rankCandidates(
             : isSaved
               ? "Aus deinen Lieblingssongs"
               : "Neue Empfehlung",
+        ...(bestEffort ? ["Näherungsweise gefiltert"] : []),
         ...(options.request?.trim()
           && (promptIntent.filters.russianOnly
             || promptIntent.filters.artistName
             || promptIntent.filters.titleIncludes)
-          && matchesPromptIntent(track, promptIntent)
+          && matchesPromptIntent(track, promptIntent, bestEffort)
           ? ["Passend zum Prompt"]
           : [])
       ];
 
-      return { ...track, score, reason, reasonTags };
+      return {
+        track: { ...track, score, reason, reasonTags },
+        evidence: bestEffort
+          ? bestEffortEvidence(track, sources, promptIntent, topArtistGenres)
+          : 0
+      };
     })
-    .filter((track) => matchesPromptIntent(track, promptIntent))
+    .filter(({ track }) => matchesPromptIntent(track, promptIntent, bestEffort));
+
+  const strongestEvidence = Math.max(0, ...rankedCandidates.map((candidate) => candidate.evidence));
+  return rankedCandidates
+    .filter((candidate) => !bestEffort || strongestEvidence === 0 || candidate.evidence === strongestEvidence)
+    .map((candidate) => candidate.track)
     .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
 }
 
