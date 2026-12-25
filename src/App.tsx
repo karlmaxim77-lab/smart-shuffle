@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { analyzeSpotifyLibrary, createPublicPlaylist } from "./spotify/api";
 import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spotify/auth";
-import { getLocalRequestHint, getPromptSources, rankCandidates } from "./playlist/ranking";
+import { getLocalRequestHint, getPromptSources, rankCandidates, selectPreviewTracks } from "./playlist/ranking";
 import type { PlaylistAnalysis } from "./spotify/types";
+
+const promptTemplates = [
+  { label: "Alle Playlists mischen", request: "Mix aus allen Playlists" },
+  { label: "Vergessene Favoriten", request: "Vergessene Favoriten" },
+  { label: "Nur Deutschrap", request: "Nur Deutschrap" },
+  { label: "Energiegeladen fürs Gym", request: "Energiegeladen fürs Gym" }
+];
 
 const clientId = import.meta.env.VITE_SPOTIFY_CLIENT_ID?.trim() ?? "";
 const redirectUri = import.meta.env.VITE_SPOTIFY_REDIRECT_URI?.trim() || window.location.origin;
@@ -18,7 +25,9 @@ function App() {
   const [includeArtistTracks, setIncludeArtistTracks] = useState(true);
   const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
   const [request, setRequest] = useState("");
+  const [noveltyPreference, setNoveltyPreference] = useState(50);
   const [trackCount, setTrackCount] = useState(30);
+  const [removedTrackIds, setRemovedTrackIds] = useState<string[]>([]);
   const [playlistName, setPlaylistName] = useState("Smart Shuffle");
   const [playlistUrl, setPlaylistUrl] = useState("");
   const callbackHandled = useRef(false);
@@ -27,11 +36,12 @@ function App() {
     includeSavedTracks,
     includeArtistTracks,
     playlistIds: selectedPlaylistIds,
-    request
-  }) : [], [analysis, includeArtistTracks, includeSavedTracks, request, selectedPlaylistIds]);
-  const selectedTracks = useMemo(
-    () => rankedTracks.slice(0, trackCount),
-    [rankedTracks, trackCount]
+    request,
+    noveltyPreference
+  }) : [], [analysis, includeArtistTracks, includeSavedTracks, noveltyPreference, request, selectedPlaylistIds]);
+  const previewTracks = useMemo(
+    () => selectPreviewTracks(rankedTracks, trackCount, removedTrackIds),
+    [rankedTracks, removedTrackIds, trackCount]
   );
   const requestHint = analysis ? getLocalRequestHint(request, analysis) : getLocalRequestHint(request);
   const hasPromptWarning = requestHint.startsWith("Teilweise verstanden")
@@ -56,7 +66,11 @@ function App() {
 
   useEffect(() => {
     setPlaylistUrl("");
-  }, [includeArtistTracks, includeSavedTracks, playlistName, request, selectedPlaylistIds, trackCount]);
+  }, [includeArtistTracks, includeSavedTracks, noveltyPreference, playlistName, removedTrackIds, request, selectedPlaylistIds, trackCount]);
+
+  useEffect(() => {
+    setRemovedTrackIds([]);
+  }, [analysis, includeArtistTracks, includeSavedTracks, noveltyPreference, request, selectedPlaylistIds]);
 
   async function connect(): Promise<void> {
     setError("");
@@ -73,6 +87,8 @@ function App() {
     setAnalysis(null);
     setSelectedPlaylistIds([]);
     setRequest("");
+    setNoveltyPreference(50);
+    setRemovedTrackIds([]);
     setPlaylistUrl("");
     setError("");
   }
@@ -102,7 +118,7 @@ function App() {
         clientId,
         playlistName.trim(),
         "Eine individuelle Auswahl aus deinen Lieblingssongs, Playlists und Musikentdeckungen.",
-        selectedTracks
+        previewTracks
       );
       setPlaylistUrl(url);
     } catch (reason: unknown) {
@@ -295,6 +311,19 @@ function App() {
               </p>
               <label className="request-control">
                 <span>Dein Playlist-Wunsch</span>
+                <div className="prompt-presets" aria-label="Wunschvorlagen">
+                  {promptTemplates.map((template) => (
+                    <button
+                      type="button"
+                      className="prompt-preset"
+                      key={template.request}
+                      aria-pressed={request === template.request}
+                      onClick={() => changeRequest(template.request)}
+                    >
+                      {template.label}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   maxLength={160}
                   value={request}
@@ -305,11 +334,41 @@ function App() {
               <p className={`source-note ${hasPromptWarning ? "request-warning" : ""}`} role="status">
                 {requestHint}
               </p>
+              <div className="novelty-control">
+                <label htmlFor="novelty-preference">Bekannt vs. neu</label>
+                <div className="novelty-range-labels">
+                  <span>Mehr Bekanntes</span>
+                  <output htmlFor="novelty-preference">
+                    {noveltyPreference < 35 ? "Vertraut" : noveltyPreference > 65 ? "Neue Vorschläge" : "Ausgewogen"}
+                  </output>
+                  <span>Mehr Neues</span>
+                </div>
+                <input
+                  id="novelty-preference"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={noveltyPreference}
+                  onChange={(event) => setNoveltyPreference(Number(event.target.value))}
+                  aria-valuetext={noveltyPreference < 35
+                    ? "Mehr vertraute Songs"
+                    : noveltyPreference > 65 ? "Mehr neue Vorschläge" : "Ausgewogene Mischung"}
+                />
+                <p className="source-note">
+                  Nutzt gespeicherte Songs, Top-Tracks und Vorschläge als begrenzte Signale;
+                  Spotify liefert keine vollständigen Abspielzahlen oder Hörhistorie.
+                </p>
+              </div>
             </div>
           )}
 
-          {rankedTracks.length > 0 ? (
+          {previewTracks.length > 0 ? (
             <>
+              <div className="preview-heading">
+                <h3>Vorschau vor dem Speichern</h3>
+                <p>Entferne unpassende Titel. Die Vorschau füllt freie Plätze automatisch mit dem nächsten passenden Song.</p>
+              </div>
               <div className="playlist-controls">
                 <label>
                   <span>Playlist-Name</span>
@@ -332,25 +391,10 @@ function App() {
                     }}
                   />
                 </label>
-                <button
-                  className="button button-primary create-button"
-                  onClick={() => void createPlaylist()}
-                  disabled={isCreating || !playlistName.trim()}
-                >
-                  {isCreating ? <span className="spinner" /> : null}
-                  {isCreating ? "Wird erstellt..." : `Öffentliche Playlist erstellen (${selectedTracks.length})`}
-                </button>
               </div>
 
-              <p className="playlist-visibility"><span aria-hidden="true">◉</span> Wird öffentlich erstellt und ist für andere Spotify-Nutzer sichtbar.</p>
-              {playlistUrl && (
-                <div className="notice notice-success" role="status">
-                  Playlist erstellt. <a href={playlistUrl} target="_blank" rel="noreferrer">Auf Spotify öffnen ↗</a>
-                </div>
-              )}
-
               <div className="track-list">
-                {selectedTracks.map((track, index) => (
+                {previewTracks.map((track, index) => (
                   <article className="track-row" key={track.id}>
                     <span className="track-number">{String(index + 1).padStart(2, "0")}</span>
                     <div className="track-art" aria-hidden="true">
@@ -362,25 +406,58 @@ function App() {
                       <h3>{track.name}</h3>
                       <p>{track.artists.map((artist) => artist.name).join(", ")}</p>
                     </div>
-                    <span className="track-reason">{track.reason}</span>
-                    {track.external_urls?.spotify && (
-                      <a
-                        className="track-link"
-                        href={track.external_urls.spotify}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`${track.name} auf Spotify oeffnen`}
-                      >↗</a>
-                    )}
+                    <div className="track-reasons" aria-label={`Warum ${track.name} vorgeschlagen wird`}>
+                      {track.reasonTags.map((tag) => (
+                        <span className="reason-tag" key={tag} title={track.reason}>{tag}</span>
+                      ))}
+                    </div>
+                    <div className="track-actions">
+                      {track.external_urls?.spotify && (
+                        <a
+                          className="track-link"
+                          href={track.external_urls.spotify}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`${track.name} auf Spotify öffnen`}
+                        >↗</a>
+                      )}
+                      <button
+                        className="track-remove"
+                        type="button"
+                        onClick={() => setRemovedTrackIds((current) => [...current, track.id])}
+                        disabled={isCreating}
+                        aria-label={`${track.name} entfernen`}
+                      >
+                        Entfernen
+                      </button>
+                    </div>
                   </article>
                 ))}
               </div>
+              <div className="preview-actions">
+                <button
+                  className="button button-primary create-button"
+                  onClick={() => void createPlaylist()}
+                  disabled={isCreating || !playlistName.trim() || previewTracks.length === 0}
+                >
+                  {isCreating ? <span className="spinner" /> : null}
+                  {isCreating ? "Wird erstellt..." : `Öffentliche Playlist erstellen (${previewTracks.length})`}
+                </button>
+                <p className="playlist-visibility"><span aria-hidden="true">◉</span> Wird öffentlich erstellt und ist für andere Spotify-Nutzer sichtbar.</p>
+              </div>
+              {playlistUrl && (
+                <div className="notice notice-success" role="status">
+                  Playlist erstellt. <a href={playlistUrl} target="_blank" rel="noreferrer">Auf Spotify öffnen ↗</a>
+                </div>
+              )}
             </>
           ) : (
             <div className="empty-state">
               <span aria-hidden="true">✳</span>
               <p>{isAnalyzing
                 ? "Wir laden Lieblingssongs, Playlists und deine Hörsignale..."
+                : rankedTracks.length > 0
+                  ? "Alle Titel aus der Vorschau entfernt."
                 : analysis
                   ? hasPromptWarning
                     ? requestHint
