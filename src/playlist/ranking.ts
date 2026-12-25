@@ -3,6 +3,7 @@ import type { PlaylistAnalysis, SpotifyTrack } from "../spotify/types";
 export interface RankedTrack extends SpotifyTrack {
   score: number;
   reason: string;
+  reasonTags: string[];
 }
 
 export interface RankingOptions {
@@ -10,6 +11,7 @@ export interface RankingOptions {
   includeArtistTracks?: boolean;
   playlistIds?: string[];
   request?: string;
+  noveltyPreference?: number;
 }
 
 export interface PromptSources {
@@ -114,6 +116,23 @@ export function getPromptSources(request: string, analysis: PlaylistAnalysis): P
     };
   }
 
+  if (/\b(?:energiegeladen|energie|motivierend|motivation)\b/u.test(normalizedRequest)
+    && /\b(?:gym|fitness|workout|training)\b/u.test(normalizedRequest)) {
+    const gymPlaylists = analysis.playlists.filter((playlist) =>
+      /\b(?:gym|fitness|workout|training)\b/u.test(normalize(playlist.name))
+    );
+    if (gymPlaylists.length === 0) {
+      return null;
+    }
+    return {
+      includeSavedTracks: false,
+      includeArtistTracks: false,
+      playlistIds: gymPlaylists.map((playlist) => playlist.id),
+      matchedByPlaylistName: true,
+      matchedPlaylistNames: gymPlaylists.map((playlist) => playlist.name)
+    };
+  }
+
   if (/(?:\bvon\b|artist\s*:|(?:titel|title|track|song)\s*:)/iu.test(request)) {
     return null;
   }
@@ -141,7 +160,7 @@ export function getPromptSources(request: string, analysis: PlaylistAnalysis): P
 
 function isSourceOnlyRequest(request: string): boolean {
   const remaining = normalize(request)
-    .replace(/\b(?:mix\p{L}*|misch\p{L}*|kombinier\p{L}*|aus|alle|allen|all|samtliche|andere|anderen|playlist\p{L}*|spotify|konto|mit|und|plus|lieblingssong\p{L}*|lieblingslied\p{L}*|favorit\p{L}*|liked|songs?|gespeichert\p{L}*|top|kunstler\p{L}*|artists?|entdeckung\p{L}*|nur|eine|meine|meinen|meiner|mein|deine|deinen|deiner|dein|bitte|mach\p{L}*|mache|erstelle\p{L}*|erstell\p{L}*)\b/gu, " ")
+    .replace(/\b(?:mix\p{L}*|misch\p{L}*|kombinier\p{L}*|aus|alle|allen|all|samtliche|andere|anderen|playlist\p{L}*|spotify|konto|mit|und|plus|lieblingssong\p{L}*|lieblingslied\p{L}*|favorit\p{L}*|liked|songs?|gespeichert\p{L}*|vergess\p{L}*|lange|nicht|gehort\p{L}*|top|kunstler\p{L}*|artists?|entdeckung\p{L}*|nur|eine|meine|meinen|meiner|mein|deine|deinen|deiner|dein|bitte|mach\p{L}*|mache|erstelle\p{L}*|erstell\p{L}*)\b/gu, " ")
     .trim();
   return remaining.length === 0;
 }
@@ -154,6 +173,9 @@ export function getLocalRequestHint(request: string, analysis?: PlaylistAnalysis
   const promptSources = analysis ? getPromptSources(value, analysis) : null;
   if (promptSources?.matchedByPlaylistName) {
     return `Wunsch als Quell-Playlist erkannt: ${promptSources.matchedPlaylistNames.join(", ")}. Die Titel werden aus diesen Playlists genommen; die App kann deren Inhalt nicht selbst nach Genre oder Sprache pruefen.`;
+  }
+  if (promptSources?.includeSavedTracks && /\bvergess\p{L}*\b/u.test(normalize(value))) {
+    return "Nutzt deine gespeicherten Lieblingssongs, die nicht unter den zuletzt gehörten Titeln auftauchen. Spotify stellt keinen vollständigen Hörverlauf bereit.";
   }
   if (isRussianRequest(value) && isOnlyRussianRequest(value)) {
     return "Russisch wird nur über kyrillische Schrift angenähert; andere kyrillische Sprachen können dabei sein und lateinische Schreibweisen fehlen.";
@@ -212,47 +234,87 @@ export function rankCandidates(
   const topTrackKeys = new Set(analysis.topTracks.map(trackKey));
   const topArtistIds = new Set(analysis.topArtists.map((artist) => artist.id));
   const savedTrackKeys = new Set(analysis.savedTracks.map(trackKey));
+  const artistTrackKeys = new Set(analysis.artistTracks.map(trackKey));
+  const noveltyPreference = Math.max(0, Math.min(100, options.noveltyPreference ?? 50));
   const promptSources = getPromptSources(options.request ?? "", analysis);
   const selectedPlaylistIds = promptSources
     ? new Set(promptSources.playlistIds)
     : options.playlistIds === undefined
     ? undefined
     : new Set(options.playlistIds);
-  const candidates = new Map<string, SpotifyTrack>();
+  const candidates = new Map<string, { track: SpotifyTrack; sources: string[] }>();
   const candidateSources = [
     ...(promptSources
-      ? promptSources.includeArtistTracks ? analysis.artistTracks : []
-      : options.includeArtistTracks === false ? [] : analysis.artistTracks),
+      ? promptSources.includeArtistTracks ? analysis.artistTracks.map((track) => ({ track, source: "Top-Künstler" })) : []
+      : options.includeArtistTracks === false ? [] : analysis.artistTracks.map((track) => ({ track, source: "Top-Künstler" }))),
     ...(promptSources
-      ? promptSources.includeSavedTracks ? analysis.savedTracks : []
-      : options.includeSavedTracks === false ? [] : analysis.savedTracks),
+      ? promptSources.includeSavedTracks ? analysis.savedTracks.map((track) => ({ track, source: "Lieblingssongs" })) : []
+      : options.includeSavedTracks === false ? [] : analysis.savedTracks.map((track) => ({ track, source: "Lieblingssongs" }))),
     ...analysis.playlists
       .filter((playlist) => selectedPlaylistIds === undefined || selectedPlaylistIds.has(playlist.id))
-      .flatMap((playlist) => playlist.tracks)
+      .flatMap((playlist) => playlist.tracks.map((track) => ({ track, source: `Playlist ${playlist.name}` })))
   ];
 
-  for (const track of candidateSources) {
+  for (const { track, source } of candidateSources) {
     const key = trackKey(track);
-    if (track.id && track.uri && !recentKeys.has(key) && !candidates.has(key)) {
-      candidates.set(key, track);
+    if (!track.id || !track.uri || recentKeys.has(key)) {
+      continue;
+    }
+    const candidate = candidates.get(key);
+    if (candidate) {
+      if (!candidate.sources.includes(source)) {
+        candidate.sources.push(source);
+      }
+    } else {
+      candidates.set(key, { track, sources: [source] });
     }
   }
 
   return [...candidates.values()]
-    .map((track) => {
+    .map(({ track, sources }) => {
       const key = trackKey(track);
       const isTopTrack = topTrackKeys.has(key);
       const matchesTopArtist = track.artists.some((artist) => topArtistIds.has(artist.id));
       const isSaved = savedTrackKeys.has(key);
-      const score = (isTopTrack ? -40 : 20) + (matchesTopArtist ? 20 : 0) + (isSaved ? 0 : 10);
+      const isNewSuggestion = artistTrackKeys.has(key) && !isTopTrack && !isSaved;
+      const familiaritySignal = isTopTrack || isSaved ? -1 : isNewSuggestion ? 1 : 0;
+      const noveltyAdjustment = ((noveltyPreference - 50) / 50) * 40 * familiaritySignal;
+      const score = (isTopTrack ? -40 : 20) + (matchesTopArtist ? 20 : 0) + (isSaved ? 0 : 10) + noveltyAdjustment;
       const reason = isTopTrack
         ? "In deinen Top-Tracks - deshalb niedriger eingestuft."
         : matchesTopArtist
           ? "Aus dem Katalog eines deiner Top-Künstler und nicht in deinen Top-Tracks."
           : "Gespeichert, aber nicht in deinen Top-Tracks.";
+      const playlistSource = sources.find((source) => source.startsWith("Playlist "));
+      const reasonTags = [
+        isTopTrack
+          ? "Aus deinen Top-Tracks"
+          : playlistSource
+            ? `Aus ${playlistSource}`
+            : isSaved
+              ? "Aus deinen Lieblingssongs"
+              : "Neue Empfehlung",
+        ...(options.request?.trim()
+          && !isSourceOnlyRequest(options.request)
+          && !promptSources?.matchedByPlaylistName
+          && matchesLocalRequest(track, options.request, promptSources)
+          ? ["Passend zum Prompt"]
+          : [])
+      ];
 
-      return { ...track, score, reason };
+      return { ...track, score, reason, reasonTags };
     })
     .filter((track) => matchesLocalRequest(track, options.request ?? "", promptSources))
     .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
+}
+
+export function selectPreviewTracks(
+  rankedTracks: RankedTrack[],
+  count: number,
+  removedTrackIds: string[] = []
+): RankedTrack[] {
+  const removed = new Set(removedTrackIds);
+  return rankedTracks
+    .filter((track) => !removed.has(track.id))
+    .slice(0, Math.max(0, count));
 }

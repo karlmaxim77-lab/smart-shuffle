@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rankCandidates } from "./ranking";
+import { getLocalRequestHint, rankCandidates, selectPreviewTracks } from "./ranking";
 import type { PlaylistAnalysis, SpotifyTrack } from "../spotify/types";
 
 function track(id: string, artistId = "artist-1"): SpotifyTrack {
@@ -46,6 +46,47 @@ describe("rankCandidates", () => {
 
     expect(result[0].id).toBe("fresh");
     expect(result[1].reason).toContain("niedriger eingestuft");
+  });
+
+  it("moves familiar tracks ahead of new suggestions when the familiarity slider is low", () => {
+    const familiar = track("familiar");
+    const newSuggestion = track("new-suggestion", "other-artist");
+    const data = analysis({
+      topTracks: [familiar],
+      savedTracks: [familiar],
+      artistTracks: [newSuggestion]
+    });
+
+    expect(rankCandidates(data, { noveltyPreference: 0 }).map((item) => item.id))
+      .toEqual(["familiar", "new-suggestion"]);
+    expect(rankCandidates(data, { noveltyPreference: 100 }).map((item) => item.id))
+      .toEqual(["new-suggestion", "familiar"]);
+  });
+
+  it("explains playlist source and prompt matching with short reason tags", () => {
+    const rapTrack = track("rap-track", "other-artist");
+    const result = rankCandidates(analysis({
+      playlists: [{ id: "rap", name: "Deutscher Rap", tracks: [rapTrack] }]
+    }), { request: "Nur Deutschrap" });
+
+    expect(result[0].reasonTags).toEqual(["Aus Playlist Deutscher Rap"]);
+  });
+
+  it("adds a prompt-match reason tag for a local track filter", () => {
+    const result = rankCandidates(analysis({
+      savedTracks: [{ ...track("song"), name: "Blue Monday" }]
+    }), { request: "titel: Blue" });
+
+    expect(result[0].reasonTags).toContain("Passend zum Prompt");
+  });
+
+  it("removes preview exclusions and fills the requested number of slots", () => {
+    const result = rankCandidates(analysis({
+      savedTracks: [track("first"), track("second"), track("third")]
+    }));
+
+    expect(selectPreviewTracks(result, 2, ["first"]).map((item) => item.id))
+      .toEqual(["second", "third"]);
   });
 
   it("returns an empty list when there are no candidates", () => {
@@ -141,6 +182,42 @@ describe("rankCandidates", () => {
     }), { request: "nur deutsche Rap Songs" });
 
     expect(result.map((item) => item.id)).toEqual(["german-rap"]);
+  });
+
+  it("uses only non-recent saved songs for the forgotten favorites prompt", () => {
+    const recentlyPlayedFavorite = track("recent-favorite");
+    const olderFavorite = track("older-favorite");
+    const result = rankCandidates(analysis({
+      recentlyPlayed: [recentlyPlayedFavorite],
+      savedTracks: [recentlyPlayedFavorite, olderFavorite],
+      artistTracks: [track("recommendation")]
+    }), { request: "Vergessene Favoriten" });
+
+    expect(result.map((item) => item.id)).toEqual(["older-favorite"]);
+    expect(getLocalRequestHint("Vergessene Favoriten", analysis()))
+      .toContain("keinen vollständigen Hörverlauf");
+  });
+
+  it("uses a curated gym playlist without inferring track energy metadata", () => {
+    const gymTrack = track("gym-track", "other-artist");
+    const otherTrack = track("other-track", "other-artist");
+    const result = rankCandidates(analysis({
+      playlists: [
+        { id: "gym", name: "Gym Motivation", tracks: [gymTrack] },
+        { id: "chill", name: "Chill", tracks: [otherTrack] }
+      ]
+    }), { request: "Energiegeladen fürs Gym" });
+
+    expect(result.map((item) => item.id)).toEqual(["gym-track"]);
+  });
+
+  it("does not return unrelated tracks for the gym prompt without a matching playlist", () => {
+    const result = rankCandidates(analysis({
+      savedTracks: [track("saved")],
+      playlists: [{ id: "chill", name: "Chill", tracks: [track("chill")] }]
+    }), { request: "Energiegeladen fürs Gym" });
+
+    expect(result).toEqual([]);
   });
 
   it("does not return unrelated tracks for a genre request without a matching playlist", () => {
