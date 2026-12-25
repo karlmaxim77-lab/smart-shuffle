@@ -80,6 +80,60 @@ describe("rankCandidates", () => {
     expect(result[0].reasonTags).toContain("Passend zum Prompt");
   });
 
+  it("filters the exact artist across all sources for 'nur jazeek lieder'", () => {
+    const jazeekTrack = (id: string, name: string, featured = false): SpotifyTrack => ({
+      ...track(id),
+      name,
+      artists: featured
+        ? [{ id: "other-artist", name: "Other Artist" }, { id: "jazeek", name: "Jazeek" }]
+        : [{ id: "jazeek", name: "Jazeek" }]
+    });
+    const acMilan: SpotifyTrack = {
+      ...track("ac-milan"),
+      name: "AC Milan",
+      artists: [
+        { id: "luciano", name: "Luciano" },
+        { id: "amo49", name: "Amo49" },
+        { id: "lolito", name: "Lolito" }
+      ]
+    };
+    const data = analysis({
+      topTracks: [jazeekTrack("top-jazeek", "Top Song")],
+      savedTracks: [jazeekTrack("saved-jazeek", "Saved Song")],
+      artistTracks: [jazeekTrack("suggested-jazeek", "Suggested Song")],
+      playlists: [
+        {
+          id: "mixed-artists",
+          name: "Luciano x Reezy x Jazeek x Sosa",
+          tracks: [acMilan, jazeekTrack("playlist-jazeek", "Playlist Song", true)]
+        },
+        {
+          id: "unselected",
+          name: "Other Playlist",
+          tracks: [jazeekTrack("other-playlist-jazeek", "Another Jazeek Song")]
+        }
+      ]
+    });
+    const result = rankCandidates(data, {
+      request: "nur jazeek lieder",
+      includeSavedTracks: false,
+      includeArtistTracks: false,
+      playlistIds: ["mixed-artists"]
+    });
+
+    expect(result.map((item) => item.id).sort()).toEqual([
+      "other-playlist-jazeek",
+      "playlist-jazeek",
+      "saved-jazeek",
+      "suggested-jazeek",
+      "top-jazeek"
+    ]);
+    expect(result.some((item) => item.name === "AC Milan")).toBe(false);
+    expect(result[0].reasonTags).toContain("Passend zum Prompt");
+    expect(getLocalRequestHint("nur jazeek lieder", data))
+      .toContain("Künstler-Filter: jazeek");
+  });
+
   it("removes preview exclusions and fills the requested number of slots", () => {
     const result = rankCandidates(analysis({
       savedTracks: [track("first"), track("second"), track("third")]

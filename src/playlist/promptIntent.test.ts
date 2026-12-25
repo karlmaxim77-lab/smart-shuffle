@@ -76,6 +76,26 @@ describe("parsePromptIntent", () => {
     expect(russian.sources.includeArtistTracks).toBe(true);
   });
 
+  it.each([
+    ["nur jazeek lieder", "jazeek"],
+    ["only Jazeek songs", "Jazeek"],
+    ["alles von Jazeek", "Jazeek"],
+    ["songs von Jazeek", "Jazeek"],
+    ["only songs by Jazeek", "Jazeek"]
+  ])("parses artist-only request %j and expands its sources", (prompt, artistName) => {
+    const intent = parsePromptIntent(prompt, [
+      { id: "mixed", name: "Luciano x Reezy x Jazeek x Sosa" },
+      { id: "other", name: "Roadtrip" }
+    ]);
+
+    expect(intent.filters.artistName).toBe(artistName);
+    expect(intent.sources.mode).toBe("all-sources");
+    expect(intent.sources.playlistIds).toEqual(["mixed", "other"]);
+    expect(intent.sources.includeSavedTracks).toBe(true);
+    expect(intent.sources.includeArtistTracks).toBe(true);
+    expect(intent.understood.join(" ")).toContain(`Künstler-Filter: ${artistName}`);
+  });
+
   it("fails clearly when no part of the prompt is recognized", () => {
     const intent = parsePromptIntent("space opera for rainy Tuesdays", []);
 
