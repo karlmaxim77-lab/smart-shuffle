@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { analyzeSpotifyLibrary, createPublicPlaylist } from "./spotify/api";
+import {
+  analyzeSpotifyLibrary,
+  createPublicPlaylist,
+  loadArtistRecommendations,
+  loadFavoriteHistory,
+  loadPlaylistTracks,
+  loadSavedTracks
+} from "./spotify/api";
 import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spotify/auth";
 import { getLocalRequestHint, getPromptSources, rankCandidates, selectPreviewTracks } from "./playlist/ranking";
 import type { PlaylistAnalysis } from "./spotify/types";
@@ -19,6 +26,7 @@ const spotifyConfigured = Boolean(clientId);
 function App() {
   const [connected, setConnected] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isLoadingSources, setIsLoadingSources] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState("");
   const [analysis, setAnalysis] = useState<PlaylistAnalysis | null>(null);
@@ -33,6 +41,8 @@ function App() {
   const [playlistUrl, setPlaylistUrl] = useState("");
   const [legalPage, setLegalPage] = useState<LegalPage | null>(null);
   const callbackHandled = useRef(false);
+  const sourceLoadVersion = useRef(0);
+  const pendingSourceLoads = useRef(new Set<string>());
 
   const rankedTracks = useMemo(() => analysis ? rankCandidates(analysis, {
     includeSavedTracks,
@@ -46,6 +56,13 @@ function App() {
     [rankedTracks, removedTrackIds, trackCount]
   );
   const requestHint = analysis ? getLocalRequestHint(request, analysis) : getLocalRequestHint(request);
+  const promptSources = useMemo(
+    () => analysis ? getPromptSources(request, analysis) : null,
+    [analysis, request]
+  );
+  const effectiveSavedTracks = promptSources?.includeSavedTracks ?? includeSavedTracks;
+  const effectiveArtistTracks = promptSources?.includeArtistTracks ?? includeArtistTracks;
+  const effectivePlaylistIds = promptSources?.playlistIds ?? selectedPlaylistIds;
   const hasPromptWarning = requestHint.startsWith("Näherungsweise gefiltert")
     || requestHint.startsWith("Teilweise verstanden")
     || requestHint.startsWith("Nicht verstanden");
@@ -75,6 +92,91 @@ function App() {
     setRemovedTrackIds([]);
   }, [analysis, includeArtistTracks, includeSavedTracks, noveltyPreference, request, selectedPlaylistIds]);
 
+  useEffect(() => {
+    if (!analysis) {
+      return;
+    }
+    const tasks: Promise<void>[] = [];
+    const accountId = analysis.accountId;
+    const pending = pendingSourceLoads.current;
+    const savedKey = `${accountId}:saved`;
+    if (effectiveSavedTracks && !analysis.savedTracksLoaded && !pending.has(savedKey)) {
+      pending.add(savedKey);
+      tasks.push(loadSavedTracks(clientId, accountId).then((savedTracks) => {
+        setAnalysis((current) => current?.accountId === accountId
+          ? { ...current, savedTracks, savedTracksLoaded: true }
+          : current);
+      }).finally(() => pending.delete(savedKey)));
+    }
+    const needsFavoriteHistory = effectiveSavedTracks
+      && /vergess|lange nicht|haven.t listened|not listened|long while/iu.test(request);
+    const historyKey = `${accountId}:history`;
+    if (needsFavoriteHistory && !analysis.recentlyPlayedLoaded && !pending.has(historyKey)) {
+      pending.add(historyKey);
+      tasks.push(loadFavoriteHistory(clientId, accountId).then((recentlyPlayed) => {
+        setAnalysis((current) => current?.accountId === accountId
+          ? { ...current, recentlyPlayed, recentlyPlayedLoaded: true }
+          : current);
+      }).finally(() => pending.delete(historyKey)));
+    }
+    const artistKey = `${accountId}:artists`;
+    if (effectiveArtistTracks && !analysis.artistRecommendationsLoaded && !pending.has(artistKey)) {
+      pending.add(artistKey);
+      tasks.push(loadArtistRecommendations(clientId, accountId).then((recommendations) => {
+        setAnalysis((current) => current?.accountId === accountId
+          ? { ...current, ...recommendations, artistRecommendationsLoaded: true }
+          : current);
+      }).finally(() => pending.delete(artistKey)));
+    }
+    const selectedPlaylists = analysis.playlists.filter((playlist) =>
+      effectivePlaylistIds.includes(playlist.id)
+        && !playlist.tracksLoaded
+        && playlist.snapshotId
+        && !pending.has(`${accountId}:playlist:${playlist.id}`)
+    );
+    for (const playlist of selectedPlaylists) {
+      const playlistKey = `${accountId}:playlist:${playlist.id}`;
+      pending.add(playlistKey);
+      tasks.push(loadPlaylistTracks(clientId, accountId, {
+        id: playlist.id,
+        snapshotId: playlist.snapshotId,
+        tracksLoaded: false,
+        tracks: playlist.tracks
+      }).then((tracks) => {
+        setAnalysis((current) => current?.accountId === accountId
+          ? {
+            ...current,
+            playlists: current.playlists.map((item) => item.id === playlist.id
+              ? { ...item, tracks, tracksLoaded: true }
+              : item)
+          }
+          : current);
+      }).finally(() => pending.delete(playlistKey)));
+    }
+    if (tasks.length === 0) {
+      setIsLoadingSources([...pending].some((key) => key.startsWith(`${accountId}:`)));
+      return;
+    }
+    const loadVersion = ++sourceLoadVersion.current;
+    setIsLoadingSources(true);
+    void Promise.allSettled(tasks).then((results) => {
+      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failure && sourceLoadVersion.current === loadVersion) {
+        const reason: unknown = failure.reason;
+        setError(reason instanceof Error ? reason.message : "Spotify-Quellen konnten nicht geladen werden.");
+      }
+      if (sourceLoadVersion.current === loadVersion) {
+        setIsLoadingSources([...pending].some((key) => key.startsWith(`${accountId}:`)));
+      }
+    });
+  }, [
+    analysis,
+    effectiveArtistTracks,
+    effectivePlaylistIds,
+    effectiveSavedTracks,
+    request
+  ]);
+
   async function connect(): Promise<void> {
     setError("");
     try {
@@ -85,6 +187,7 @@ function App() {
   }
 
   function disconnect(): void {
+    sourceLoadVersion.current += 1;
     disconnectSpotify();
     setConnected(false);
     setAnalysis(null);
@@ -94,17 +197,20 @@ function App() {
     setRemovedTrackIds([]);
     setPlaylistUrl("");
     setError("");
+    setIsLoadingSources(false);
   }
 
   async function analyze(): Promise<void> {
+    sourceLoadVersion.current += 1;
     setError("");
+    setIsLoadingSources(false);
     setAnalysis(null);
     setSelectedPlaylistIds([]);
     setPlaylistUrl("");
     setIsAnalyzing(true);
     try {
       const result = await analyzeSpotifyLibrary(clientId);
-      setSelectedPlaylistIds(result.playlists.map((playlist) => playlist.id));
+      setSelectedPlaylistIds([]);
       setAnalysis(result);
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Die Spotify-Daten konnten nicht geladen werden.");
@@ -185,7 +291,7 @@ function App() {
                 <button
                   className="button button-primary"
                   onClick={() => void analyze()}
-                  disabled={isAnalyzing}
+                  disabled={isAnalyzing || isLoadingSources}
                 >
                   {isAnalyzing ? <span className="spinner" /> : <span aria-hidden="true">↗</span>}
                   {isAnalyzing
@@ -257,7 +363,7 @@ function App() {
             <div className="source-panel">
               <div className="source-panel-heading">
                 <h3>Quellen auswählen</h3>
-                <p>{analysis.savedTracks.length} Lieblingssongs und {analysis.playlists.length} Playlists geladen. Auswahl und Wunsch ändern die Vorschau direkt.</p>
+                <p>{analysis.savedTracks.length} Lieblingssongs geladen; {analysis.playlists.length} Playlists mit Metadaten. Playlist-Titel werden erst bei Auswahl geladen.</p>
               </div>
               <div className="source-options">
                 <label className="source-option">
@@ -293,7 +399,7 @@ function App() {
                             checked={selectedPlaylistIds.includes(playlist.id)}
                             onChange={() => togglePlaylist(playlist.id)}
                           />
-                          <span>{playlist.name} <small>{playlist.tracks.length} Titel</small></span>
+                          <span>{playlist.name} <small>{playlist.trackCount ?? playlist.tracks.length} Titel</small></span>
                         </label>
                       ))}
                     </div>
@@ -308,7 +414,7 @@ function App() {
                   includeSavedTracks ? `Lieblingssongs (${analysis.savedTracks.length})` : "",
                   ...analysis.playlists
                     .filter((playlist) => selectedPlaylistIds.includes(playlist.id))
-                    .map((playlist) => `${playlist.name} (${playlist.tracks.length})`),
+                    .map((playlist) => `${playlist.name} (${playlist.trackCount ?? playlist.tracks.length})`),
                   includeArtistTracks ? "neue Titel deiner Top-Künstler" : ""
                 ].filter(Boolean).join(", ") || "keine ausgewählt"}
               </p>
@@ -337,6 +443,7 @@ function App() {
               <p className={`source-note ${hasPromptWarning ? "request-warning" : ""}`} role="status">
                 {requestHint}
               </p>
+              {isLoadingSources && <p className="source-note" role="status">Ausgewählte Spotify-Quellen werden geladen…</p>}
               <div className="novelty-control">
                 <label htmlFor="novelty-preference">Bekannt vs. neu</label>
                 <div className="novelty-range-labels">

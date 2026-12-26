@@ -13,6 +13,10 @@ function track(id: string, artistId = "artist-1"): SpotifyTrack {
 
 function analysis(overrides: Partial<PlaylistAnalysis> = {}): PlaylistAnalysis {
   return {
+    accountId: "test-account",
+    savedTracksLoaded: true,
+    artistRecommendationsLoaded: true,
+    recentlyPlayedLoaded: true,
     topArtists: [{ id: "artist-1", name: "Artist" }],
     topTracks: [],
     recentlyPlayed: [],
