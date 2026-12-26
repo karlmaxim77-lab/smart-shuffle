@@ -13,6 +13,16 @@ export interface RankingOptions {
   playlistIds?: string[];
   request?: string;
   noveltyPreference?: number;
+  excludeExplicit?: boolean;
+  blockedTrackIds?: string[];
+  softPreferences?: {
+    vibe?: "balanced" | "chill" | "energetic";
+    groupPeople?: Array<{ name: string; artists: string[]; genres?: string[]; weight?: number }>;
+  };
+  hardFilters?: {
+    language?: "de" | "en" | "ru";
+    genre?: string;
+  };
 }
 
 export interface PromptSources {
@@ -44,6 +54,58 @@ function trackText(track: SpotifyTrack): string {
     track.album?.name ?? "",
     ...track.artists.map((artist) => artist.name)
   ].join(" ");
+}
+
+function softPreferenceMatches(
+  track: SpotifyTrack,
+  sources: string[],
+  options: RankingOptions,
+  topArtistGenres: Map<string, string[]>
+): { score: number; tags: string[] } {
+  const tags: string[] = [];
+  let score = 0;
+  const metadata = normalize([
+    trackText(track),
+    ...sources,
+    ...track.artists.flatMap((artist) => [
+      ...(artist.genres ?? []),
+      ...(topArtistGenres.get(artist.id) ?? [])
+    ])
+  ].join(" "));
+  const vibeTerms = options.softPreferences?.vibe === "chill"
+    ? ["chill", "ambient", "lofi", "acoustic", "downtempo", "soft"]
+    : options.softPreferences?.vibe === "energetic"
+      ? ["dance", "edm", "workout", "gym", "hardcore", "energetic", "upbeat", "techno"]
+      : [];
+  if (vibeTerms.some((term) => metadata.includes(normalize(term)))) {
+    tags.push(options.softPreferences?.vibe === "chill" ? "Vibe: entspannt" : "Vibe: energiegeladen");
+    score += 12;
+  }
+
+  const people = options.softPreferences?.groupPeople ?? [];
+  const configuredPeople = people.filter((person) =>
+    person.artists.some((artist) => artist.trim())
+      || (person.genres ?? []).some((genre) => genre.trim())
+  );
+  const totalWeight = configuredPeople.reduce((total, person) =>
+    total + Math.max(1, Math.min(5, person.weight ?? 1)), 0);
+  let matchedWeight = 0;
+  for (const person of configuredPeople) {
+    const personArtists = person.artists.map(normalize).filter(Boolean);
+    const personGenres = (person.genres ?? []).map(normalize).filter(Boolean);
+    const artistMatch = personArtists.some((artist) => track.artists.some((candidate) =>
+      normalize(candidate.name).includes(artist)
+    ));
+    const genreMatch = personGenres.some((genre) => metadata.includes(genre));
+    if (artistMatch || genreMatch) {
+      tags.push(`Match zu ${person.name.trim() || "Person"}`);
+      matchedWeight += Math.max(1, Math.min(5, person.weight ?? 1));
+    }
+  }
+  if (totalWeight > 0) {
+    score += 20 * matchedWeight / totalWeight;
+  }
+  return { score, tags };
 }
 
 export function getPromptSources(request: string, analysis: PlaylistAnalysis): PromptSources | null {
@@ -129,6 +191,49 @@ function containsMetadataTerm(value: string, term: string): boolean {
   return normalizedValue.split(/\s+/u).some((token) =>
     token === normalizedTerm || (normalizedTerm === "rap" && token.endsWith("rap"))
   );
+}
+
+function matchesHardFilters(
+  track: SpotifyTrack,
+  sources: string[],
+  options: RankingOptions,
+  topArtistGenres: Map<string, string[]>
+): boolean {
+  const language = options.hardFilters?.language;
+  const genre = options.hardFilters?.genre;
+  if (!language && !genre) return true;
+
+  const artistGenres = [
+    ...track.artists.flatMap((artist) => artist.genres ?? []),
+    ...track.artists.flatMap((artist) => topArtistGenres.get(artist.id) ?? [])
+  ].join(" ");
+  const text = `${trackText(track)} ${sources.join(" ")}`;
+  if (language === "de") {
+    const found = containsMetadataTerm(artistGenres, "german")
+      || containsMetadataTerm(artistGenres, "deutsch")
+      || containsMetadataTerm(text, "deutsch")
+      || languageMarkers.de.some((term) => containsMetadataTerm(text, term))
+      || /[äöüß]/iu.test(text);
+    if (!found) return false;
+  } else if (language === "en") {
+    const found = containsMetadataTerm(artistGenres, "english")
+      || languageMarkers.en.some((term) => containsMetadataTerm(text, term));
+    if (!found) return false;
+  } else if (language === "ru") {
+    const found = containsMetadataTerm(artistGenres, "russian")
+      || /\p{Script=Cyrillic}/u.test(text);
+    if (!found) return false;
+  }
+
+  if (genre) {
+    const aliases = genreMatchers.find((matcher) => matcher.name === genre)?.aliases ?? [genre];
+    if (!aliases.some((alias) =>
+      containsMetadataTerm(artistGenres, alias) || containsMetadataTerm(text, alias)
+    )) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function bestEffortEvidence(
@@ -227,10 +332,12 @@ export function rankCandidates(
       : [])
   ];
   const candidates = new Map<string, { track: SpotifyTrack; sources: string[] }>();
+  const blockedTrackIds = new Set(options.blockedTrackIds ?? []);
 
   for (const { track, source } of candidateSources) {
     const key = trackKey(track);
-    if (!track.id || !track.uri || recentKeys.has(key)) {
+    if (!track.id || !track.uri || recentKeys.has(key) || blockedTrackIds.has(track.id)
+      || (options.excludeExplicit && track.explicit === true)) {
       continue;
     }
     const candidate = candidates.get(key);
@@ -250,9 +357,11 @@ export function rankCandidates(
       const matchesTopArtist = track.artists.some((artist) => topArtistIds.has(artist.id));
       const isSaved = savedTrackKeys.has(key);
       const isNewSuggestion = artistTrackKeys.has(key) && !isTopTrack && !isSaved;
+      const softMatch = softPreferenceMatches(track, sources, options, topArtistGenres);
       const familiaritySignal = isTopTrack || isSaved ? -1 : isNewSuggestion ? 1 : 0;
       const noveltyAdjustment = ((noveltyPreference - 50) / 50) * 40 * familiaritySignal;
-      const score = (isTopTrack ? -40 : 20) + (matchesTopArtist ? 20 : 0) + (isSaved ? 0 : 10) + noveltyAdjustment;
+      const score = (isTopTrack ? -40 : 20) + (matchesTopArtist ? 20 : 0)
+        + (isSaved ? 0 : 10) + noveltyAdjustment + softMatch.score;
       const reason = isTopTrack
         ? "In deinen Top-Tracks - deshalb niedriger eingestuft."
         : matchesTopArtist
@@ -268,6 +377,7 @@ export function rankCandidates(
               ? "Aus deinen Lieblingssongs"
               : "Neue Empfehlung",
         ...(bestEffort ? ["Näherungsweise gefiltert"] : []),
+        ...softMatch.tags,
         ...(options.request?.trim()
           && (promptIntent.filters.russianOnly
             || promptIntent.filters.artistName
@@ -281,10 +391,14 @@ export function rankCandidates(
         track: { ...track, score, reason, reasonTags },
         evidence: bestEffort
           ? bestEffortEvidence(track, sources, promptIntent, topArtistGenres)
-          : 0
+          : 0,
+        sources
       };
     })
-    .filter(({ track }) => matchesPromptIntent(track, promptIntent, bestEffort));
+    .filter(({ track, sources }) =>
+      matchesPromptIntent(track, promptIntent, bestEffort)
+      && matchesHardFilters(track, sources, options, topArtistGenres)
+    );
 
   const strongestEvidence = Math.max(0, ...rankedCandidates.map((candidate) => candidate.evidence));
   return rankedCandidates
@@ -296,10 +410,14 @@ export function rankCandidates(
 export function selectPreviewTracks(
   rankedTracks: RankedTrack[],
   count: number,
-  removedTrackIds: string[] = []
+  removedTrackIds: string[] = [],
+  autoFill = true
 ): RankedTrack[] {
   const removed = new Set(removedTrackIds);
-  return rankedTracks
-    .filter((track) => !removed.has(track.id))
-    .slice(0, Math.max(0, count));
+  const available = rankedTracks.filter((track) => !removed.has(track.id));
+  if (autoFill) {
+    return available.slice(0, Math.max(0, count));
+  }
+  const initialIds = new Set(rankedTracks.slice(0, Math.max(0, count)).map((track) => track.id));
+  return available.filter((track) => initialIds.has(track.id));
 }
