@@ -40,6 +40,15 @@ describe("rankCandidates", () => {
     expect(result.map((item) => item.id)).toEqual(["shared", "saved"]);
   });
 
+  it("leaves replacement slots empty when auto-fill is off", () => {
+    const result = rankCandidates(analysis({
+      savedTracks: [track("first"), track("second"), track("third")]
+    }));
+
+    expect(selectPreviewTracks(result, 2, ["first"], false).map((item) => item.id))
+      .toEqual(["second"]);
+  });
+
   it("ranks tracks outside top tracks above familiar ones", () => {
     const lessFamiliar = track("fresh");
     const familiar = track("top");
@@ -149,6 +158,66 @@ describe("rankCandidates", () => {
 
   it("returns an empty list when there are no candidates", () => {
     expect(rankCandidates(analysis())).toEqual([]);
+  });
+
+  it("applies explicit and never-suggest hard filters and adds group-match reasons", () => {
+    const personTrack: SpotifyTrack = {
+      ...track("person-song"),
+      artists: [{ id: "artist-a", name: "Nova Lane" }]
+    };
+    const result = rankCandidates(analysis({
+      savedTracks: [
+        personTrack,
+        { ...track("explicit-song"), explicit: true },
+        track("blocked-song")
+      ]
+    }), {
+      excludeExplicit: true,
+      blockedTrackIds: ["blocked-song"],
+      softPreferences: { groupPeople: [{ name: "Person A", artists: ["Nova Lane"] }] }
+    });
+
+    expect(result.map((item) => item.id)).toEqual(["person-song"]);
+    expect(result[0].reasonTags).toContain("Match zu Person A");
+  });
+
+  it("weights group matches and recognizes member genre preferences", () => {
+    const weightedArtist = {
+      ...track("weighted"),
+      artists: [{ id: "artist-heavy", name: "Nova Lane", genres: ["indie pop"] }]
+    };
+    const lighterArtist = {
+      ...track("lighter"),
+      artists: [{ id: "artist-light", name: "Echo District", genres: ["dance"] }]
+    };
+    const result = rankCandidates(analysis({
+      savedTracks: [lighterArtist, weightedArtist]
+    }), {
+      softPreferences: {
+        groupPeople: [
+          { name: "Alex", artists: ["Nova Lane"], genres: [], weight: 4 },
+          { name: "Sam", artists: [], genres: ["dance"], weight: 1 }
+        ]
+      }
+    });
+
+    expect(result.map((item) => item.id)).toEqual(["weighted", "lighter"]);
+    expect(result[0].reasonTags).toContain("Match zu Alex");
+    expect(result[1].reasonTags).toContain("Match zu Sam");
+  });
+
+  it("treats selected language and genre as hard evidence-based filters", () => {
+    const germanRap: SpotifyTrack = {
+      ...track("german-rap", "rap-artist"),
+      name: "Nacht und Tag",
+      artists: [{ id: "rap-artist", name: "Rap Artist", genres: ["german hip hop"] }]
+    };
+    const unrelated = track("other");
+    const result = rankCandidates(analysis({ savedTracks: [germanRap, unrelated] }), {
+      hardFilters: { language: "de", genre: "rap" }
+    });
+
+    expect(result.map((item) => item.id)).toEqual(["german-rap"]);
   });
 
   it("deduplicates different Spotify IDs for the same title and main artist", () => {

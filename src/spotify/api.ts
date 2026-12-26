@@ -5,7 +5,7 @@ import type { PlaylistAnalysis, SpotifyArtist, SpotifyTrack } from "./types";
 const API_ROOT = "https://api.spotify.com/v1";
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CONCURRENT_REQUESTS = 2;
-const MAX_REQUEST_ATTEMPTS = 3;
+const MAX_TRACKS_PER_ADD_REQUEST = 100;
 const CACHE_PREFIX = "smart-shuffle:spotify:v1";
 const QUOTA_BLOCK_KEY = `${CACHE_PREFIX}:quota-blocked-until`;
 
@@ -59,6 +59,7 @@ let quotaBlockedUntil: number | null = null;
 let rateLimitedUntil = 0;
 const activeControllers = new Set<AbortController>();
 const inFlight = new Map<string, Promise<unknown>>();
+let analysisInFlight: Promise<PlaylistAnalysis> | null = null;
 
 function readQuotaFailure(): SpotifyRequestError | null {
   if (quotaFailure) {
@@ -69,13 +70,22 @@ function readQuotaFailure(): SpotifyRequestError | null {
     quotaBlockedUntil = null;
     removeCache(QUOTA_BLOCK_KEY);
   }
-  const block = readCache<{ until: number; retryAfterSeconds: number }>(
+  const block = readCache<{ until: number | null; retryAfterSeconds: number | null }>(
     QUOTA_BLOCK_KEY,
     Number.MAX_SAFE_INTEGER
   );
-  if (!block || !Number.isFinite(block.until) || !Number.isFinite(block.retryAfterSeconds)) {
+  if (!block || (block.until !== null && !Number.isFinite(block.until))
+    || (block.retryAfterSeconds !== null && !Number.isFinite(block.retryAfterSeconds))) {
     removeCache(QUOTA_BLOCK_KEY);
     return null;
+  }
+  if (block.until === null) {
+    quotaFailure = new SpotifyRequestError(
+      "Spotify-API-Kontingent erschöpft (QUOTA_EXCEEDED). Spotify hat keinen Freigabezeitpunkt mitgeteilt. Weitere Anfragen sind bis zu einem manuellen späteren Versuch gesperrt.",
+      429,
+      "QUOTA_EXCEEDED"
+    );
+    return quotaFailure;
   }
   const secondsRemaining = Math.ceil((block.until - Date.now()) / 1000);
   if (secondsRemaining <= 0) {
@@ -159,97 +169,91 @@ export async function spotifyRequest<T>(
 
   await acquireRequestSlot();
   try {
-    for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
-      const activeQuotaFailure = readQuotaFailure();
-      if (activeQuotaFailure) {
-        throw activeQuotaFailure;
-      }
-      await waitForRateLimit();
-      const quotaAfterWait = readQuotaFailure();
-      if (quotaAfterWait) {
-        throw quotaAfterWait;
-      }
-      const accessToken = await getSpotifyAccessToken(clientId);
-      const controller = new AbortController();
-      activeControllers.add(controller);
-      let response: Response;
-      try {
-        response = await fetch(url, {
-          ...options,
-          signal: controller.signal,
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json",
-            ...options.headers
-          }
-        });
-      } catch (error: unknown) {
-        if (quotaFailure) {
-          throw quotaFailure;
-        }
-        throw error;
-      } finally {
-        activeControllers.delete(controller);
-      }
-
-      if (response.ok) {
-        return await response.json() as T;
-      }
-
-      const body = await readErrorBody(response);
-      if (response.status === 429) {
-        const retryAfter = retryAfterSeconds(response);
-        const reason = body.reason ?? body.error?.reason;
-        if (reason === "QUOTA_EXCEEDED") {
-          const waitMessage = retryAfter === undefined
-            ? "Spotify hat keine Wartezeit für die Freigabe mitgeteilt."
-            : `Spotify nennt eine Wartezeit von ${retryAfter} Sekunden.`;
-          quotaFailure = new SpotifyRequestError(
-            `Spotify-API-Kontingent erschöpft (QUOTA_EXCEEDED). ${waitMessage} Es wird nicht automatisch erneut angefragt.`,
-            response.status,
-            reason,
-            retryAfter
-          );
-          if (retryAfter !== undefined) {
-            quotaBlockedUntil = Date.now() + retryAfter * 1000;
-            writeCache(QUOTA_BLOCK_KEY, {
-              until: quotaBlockedUntil,
-              retryAfterSeconds: retryAfter
-            });
-          } else {
-            quotaBlockedUntil = null;
-          }
-          for (const activeController of activeControllers) {
-            activeController.abort();
-          }
-          throw quotaFailure;
-        }
-
-        if (retryAfter === undefined) {
-          throw new SpotifyRequestError(
-            "Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Spotify hat keinen gültigen Retry-After-Wert mitgeliefert; deshalb wird nicht automatisch erneut angefragt.",
-            response.status,
-            reason,
-            retryAfter
-          );
-        }
-        rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + retryAfter * 1000);
-        if (attempt === MAX_REQUEST_ATTEMPTS) {
-          throw new SpotifyRequestError(
-            `Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Spotify verlangt vor einem weiteren Versuch ${retryAfter} Sekunden Wartezeit; nach ${MAX_REQUEST_ATTEMPTS} Versuchen wird abgebrochen.`,
-            response.status,
-            reason,
-            retryAfter
-          );
-        }
-        continue;
-      }
-      if (response.status === 401) {
-        throw new Error("Spotify hat die Sitzung abgelehnt. Bitte trenne das Konto und verbinde es erneut.");
-      }
-      throw new Error(body.error?.message ?? `Spotify-Fehler (${response.status}).`);
+    const activeQuotaFailure = readQuotaFailure();
+    if (activeQuotaFailure) {
+      throw activeQuotaFailure;
     }
-    throw new Error("Spotify-Anfrage wurde nach mehreren Versuchen abgebrochen.");
+    await waitForRateLimit();
+    const quotaAfterWait = readQuotaFailure();
+    if (quotaAfterWait) {
+      throw quotaAfterWait;
+    }
+    const accessToken = await getSpotifyAccessToken(clientId);
+    const controller = new AbortController();
+    activeControllers.add(controller);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+          ...options.headers
+        }
+      });
+    } catch (error: unknown) {
+      if (quotaFailure) {
+        throw quotaFailure;
+      }
+      throw error;
+    } finally {
+      activeControllers.delete(controller);
+    }
+
+    if (response.ok) {
+      return await response.json() as T;
+    }
+
+    const body = await readErrorBody(response);
+    if (response.status === 429) {
+      const retryAfter = retryAfterSeconds(response);
+      const reason = body.reason ?? body.error?.reason;
+      if (reason === "QUOTA_EXCEEDED") {
+        const waitMessage = retryAfter === undefined
+          ? "Spotify hat keine Wartezeit für die Freigabe mitgeteilt."
+          : `Spotify nennt eine Wartezeit von ${retryAfter} Sekunden.`;
+        quotaFailure = new SpotifyRequestError(
+          `Spotify-API-Kontingent erschöpft (QUOTA_EXCEEDED). ${waitMessage} Es wird nicht automatisch erneut angefragt.`,
+          response.status,
+          reason,
+          retryAfter
+        );
+        if (retryAfter !== undefined) {
+          quotaBlockedUntil = Date.now() + retryAfter * 1000;
+        } else {
+          quotaBlockedUntil = null;
+        }
+        writeCache(QUOTA_BLOCK_KEY, {
+          until: quotaBlockedUntil,
+          retryAfterSeconds: retryAfter ?? null
+        });
+        for (const activeController of activeControllers) {
+          activeController.abort();
+        }
+        throw quotaFailure;
+      }
+
+      if (retryAfter === undefined) {
+        throw new SpotifyRequestError(
+          "Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Spotify hat keinen gültigen Retry-After-Wert mitgeliefert; deshalb wird nicht automatisch erneut angefragt.",
+          response.status,
+          reason,
+          retryAfter
+        );
+      }
+      rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + retryAfter * 1000);
+      throw new SpotifyRequestError(
+        `Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Bitte warte ${retryAfter} Sekunden und starte danach einen neuen Versuch.`,
+        response.status,
+        reason,
+        retryAfter
+      );
+    }
+    if (response.status === 401) {
+      throw new Error("Spotify hat die Sitzung abgelehnt. Bitte trenne das Konto und verbinde es erneut.");
+    }
+    throw new Error(body.error?.message ?? `Spotify-Fehler (${response.status}).`);
   } finally {
     releaseRequestSlot();
   }
@@ -352,9 +356,8 @@ async function getArtistCatalogTracks(
   );
 }
 
-export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistAnalysis> {
-  resetSpotifyQuotaState();
-  const profile = await spotifyRequest<{ id: string }>(clientId, "/me");
+async function fetchSpotifyLibraryAnalysis(clientId: string): Promise<PlaylistAnalysis> {
+  const profile = await spotifyRequest<{ id: string; display_name?: string }>(clientId, "/me");
   const accountId = profile.id;
   const [summaries, topTracks] = await Promise.all([
     fetchCached(accountId, "playlists", () => getAllPlaylists(clientId)),
@@ -383,6 +386,7 @@ export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistA
 
   return {
     accountId,
+    profile: { id: accountId, displayName: profile.display_name },
     savedTracksLoaded: false,
     artistRecommendationsLoaded: false,
     recentlyPlayedLoaded: false,
@@ -393,6 +397,16 @@ export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistA
     artistTracks: [],
     playlists
   };
+}
+
+export function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistAnalysis> {
+  if (analysisInFlight) {
+    return analysisInFlight;
+  }
+  analysisInFlight = fetchSpotifyLibraryAnalysis(clientId).finally(() => {
+    analysisInFlight = null;
+  });
+  return analysisInFlight;
 }
 
 export async function loadPlaylistTracks(
@@ -460,7 +474,7 @@ export async function createPublicPlaylist(
   name: string,
   description: string,
   tracks: SpotifyTrack[]
-): Promise<string> {
+): Promise<{ id: string; url: string }> {
   if (tracks.length === 0) {
     throw new Error("Die Vorschau enthaelt keine Titel.");
   }
@@ -477,18 +491,39 @@ export async function createPublicPlaylist(
     throw new Error("Spotify hat die Playlist erstellt, aber keine Playlist-ID zurueckgegeben.");
   }
 
-  try {
-    await spotifyRequest(clientId, `/playlists/${encodeURIComponent(playlist.id)}/items`, {
-      method: "POST",
-      body: JSON.stringify({ uris: tracks.map((track) => track.uri) })
-    });
-  } catch (reason: unknown) {
-    const details = reason instanceof Error ? reason.message : "Unbekannter Spotify-Fehler.";
-    throw new Error(`Die Playlist wurde erstellt, aber Titel konnten nicht hinzugefuegt werden: ${details}`);
-  }
-
   if (!playlist.external_urls?.spotify) {
     throw new Error("Die Playlist wurde erstellt, aber Spotify lieferte keinen Playlist-Link.");
   }
-  return playlist.external_urls.spotify;
+  let addedCount = 0;
+  for (let index = 0; index < tracks.length; index += MAX_TRACKS_PER_ADD_REQUEST) {
+    const batch = tracks.slice(index, index + MAX_TRACKS_PER_ADD_REQUEST);
+    try {
+      await spotifyRequest(clientId, `/playlists/${encodeURIComponent(playlist.id)}/items`, {
+        method: "POST",
+        body: JSON.stringify({ uris: batch.map((track) => track.uri) })
+      });
+      addedCount += batch.length;
+    } catch (reason: unknown) {
+      const details = reason instanceof Error ? reason.message : "Unbekannter Spotify-Fehler.";
+      throw new PlaylistExportError(
+        `Spotify hat ${addedCount} von ${tracks.length} Titeln hinzugefügt. ${details}`,
+        playlist.external_urls.spotify,
+        addedCount,
+        tracks.length
+      );
+    }
+  }
+  return { id: playlist.id, url: playlist.external_urls.spotify };
+}
+
+export class PlaylistExportError extends Error {
+  constructor(
+    message: string,
+    readonly playlistUrl: string,
+    readonly addedCount: number,
+    readonly totalCount: number
+  ) {
+    super(message);
+    this.name = "PlaylistExportError";
+  }
 }

@@ -25,6 +25,8 @@ interface ActiveToken {
 }
 
 let activeToken: ActiveToken | null = null;
+let refreshInFlight: Promise<string> | null = null;
+let tokenGeneration = 0;
 
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -135,6 +137,8 @@ export async function finishSpotifyLogin(
       expiresAt: Date.now() + token.expires_in * 1000,
       refreshToken: token.refresh_token
     };
+    tokenGeneration += 1;
+    refreshInFlight = null;
   } finally {
     clearLoginTransaction();
   }
@@ -151,22 +155,39 @@ export async function getSpotifyAccessToken(clientId: string): Promise<string> {
     activeToken = null;
     throw new Error("Deine Spotify-Sitzung ist abgelaufen. Bitte erneut verbinden.");
   }
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
 
   const previousRefreshToken = activeToken.refreshToken;
-  const token = await requestToken(new URLSearchParams({
+  const generation = tokenGeneration;
+  const refresh = requestToken(new URLSearchParams({
     client_id: clientId,
     grant_type: "refresh_token",
     refresh_token: previousRefreshToken
-  }));
-  activeToken = {
-    accessToken: token.access_token,
-    expiresAt: Date.now() + token.expires_in * 1000,
-    refreshToken: token.refresh_token ?? previousRefreshToken
-  };
-  return activeToken.accessToken;
+  })).then((token) => {
+    if (!activeToken || tokenGeneration !== generation || activeToken.refreshToken !== previousRefreshToken) {
+      throw new Error("Deine Spotify-Sitzung wurde während der Aktualisierung getrennt.");
+    }
+    activeToken = {
+      accessToken: token.access_token,
+      expiresAt: Date.now() + token.expires_in * 1000,
+      refreshToken: token.refresh_token ?? previousRefreshToken
+    };
+    tokenGeneration += 1;
+    return activeToken.accessToken;
+  }).finally(() => {
+    if (refreshInFlight === refresh) {
+      refreshInFlight = null;
+    }
+  });
+  refreshInFlight = refresh;
+  return refresh;
 }
 
 export function disconnectSpotify(): void {
   activeToken = null;
+  tokenGeneration += 1;
+  refreshInFlight = null;
   clearLoginTransaction();
 }

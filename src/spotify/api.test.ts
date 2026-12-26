@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   analyzeSpotifyLibrary,
+  createPublicPlaylist,
   loadPlaylistTracks,
+  PlaylistExportError,
   resetSpotifyQuotaState,
   SpotifyRequestError,
   spotifyRequest
@@ -34,7 +36,7 @@ describe("Spotify API requests and cache", () => {
     vi.unstubAllGlobals();
   });
 
-  it("waits for Retry-After before retrying a normal 429", async () => {
+  it("waits for Retry-After before sending a later request after a 429", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(response({ error: { reason: "RATE_LIMITED" } }, 429, { "Retry-After": "2" }))
@@ -42,13 +44,16 @@ describe("Spotify API requests and cache", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const result = spotifyRequest<{ ok: boolean }>("client", "/me");
+    const rejected = expect(result).rejects.toThrow("Bitte warte 2 Sekunden");
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    await rejected;
     await vi.advanceTimersByTimeAsync(1_999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    const nextRequest = spotifyRequest<{ ok: boolean }>("client", "/next");
     await vi.advanceTimersByTimeAsync(1);
 
-    await expect(result).resolves.toEqual({ ok: true });
+    await expect(nextRequest).resolves.toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -60,8 +65,10 @@ describe("Spotify API requests and cache", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const limited = spotifyRequest("client", "/limited");
+    const limitedError = expect(limited).rejects.toThrow("Bitte warte 2 Sekunden");
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    await limitedError;
 
     const second = spotifyRequest("client", "/second");
     await vi.advanceTimersByTimeAsync(0);
@@ -69,8 +76,8 @@ describe("Spotify API requests and cache", () => {
     await vi.advanceTimersByTimeAsync(1_999);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
-    await expect(Promise.all([limited, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("does not retry a 429 without a valid Retry-After header", async () => {
@@ -105,6 +112,26 @@ describe("Spotify API requests and cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("persists QUOTA_EXCEEDED without a Retry-After until the user manually clears the lock", async () => {
+    const storage = localStorageMock();
+    vi.stubGlobal("window", { localStorage: storage });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ error: { reason: "QUOTA_EXCEEDED" } }, 429))
+      .mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(spotifyRequest("client", "/me"))
+      .rejects.toThrow("keine Wartezeit");
+    await expect(spotifyRequest("client", "/me"))
+      .rejects.toThrow("QUOTA_EXCEEDED");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(storage.length).toBe(1);
+
+    resetSpotifyQuotaState();
+    await expect(spotifyRequest("client", "/me")).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("aborts in-flight requests when Spotify reports QUOTA_EXCEEDED", async () => {
     vi.stubGlobal("window", { localStorage: localStorageMock() });
     const fetchMock = vi.fn((input: URL | RequestInfo, init?: RequestInit) => {
@@ -135,18 +162,24 @@ describe("Spotify API requests and cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("stops after three total attempts for a normal rate limit", async () => {
+  it("does not retry a normal rate limit and waits before the next request", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn().mockResolvedValue(
-      response({ error: { reason: "RATE_LIMITED" } }, 429, { "Retry-After": "0" })
-    );
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ error: { reason: "RATE_LIMITED" } }, 429, { "Retry-After": "2" }))
+      .mockResolvedValueOnce(response({ ok: true }));
     vi.stubGlobal("fetch", fetchMock);
-    const request = spotifyRequest("client", "/me");
-    const rejected = expect(request).rejects.toThrow("Kurzzeitiges Spotify-Rate-Limit");
-
-    await vi.runAllTimersAsync();
+    const rejected = expect(spotifyRequest("client", "/me"))
+      .rejects.toThrow("Bitte warte 2 Sekunden");
+    await vi.advanceTimersByTimeAsync(0);
     await rejected;
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const nextRequest = spotifyRequest("client", "/me");
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(nextRequest).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("limits concurrent Spotify requests to two", async () => {
@@ -164,6 +197,55 @@ describe("Spotify API requests and cache", () => {
     await Promise.all(Array.from({ length: 8 }, () => spotifyRequest("client", "/me")));
 
     expect(maximumActive).toBe(2);
+  });
+
+  it("adds exported tracks in batches of at most 100", async () => {
+    const batchSizes: number[] = [];
+    const fetchMock = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+      if (String(input).endsWith("/me/playlists")) {
+        return response({ id: "created", external_urls: { spotify: "https://open.spotify.com/playlist/created" } });
+      }
+      const body = JSON.parse(String(init?.body)) as { uris: string[] };
+      batchSizes.push(body.uris.length);
+      return response({ snapshot_id: `snapshot-${batchSizes.length}` });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const tracks = Array.from({ length: 205 }, (_, index) => ({
+      id: `track-${index}`,
+      uri: `spotify:track:track-${index}`,
+      name: `Track ${index}`,
+      artists: [{ id: "artist", name: "Artist" }]
+    }));
+
+    await expect(createPublicPlaylist("client", "Mix", "Description", tracks))
+      .resolves.toEqual({ id: "created", url: "https://open.spotify.com/playlist/created" });
+    expect(batchSizes).toEqual([100, 100, 5]);
+  });
+
+  it("reports the created playlist and completed count when a later export batch fails", async () => {
+    let addCalls = 0;
+    const fetchMock = vi.fn(async (input: URL | RequestInfo) => {
+      if (String(input).endsWith("/me/playlists")) {
+        return response({ id: "created", external_urls: { spotify: "https://open.spotify.com/playlist/created" } });
+      }
+      addCalls += 1;
+      return addCalls === 1
+        ? response({ snapshot_id: "first-batch" })
+        : response({ error: { message: "Request failed" } }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const tracks = Array.from({ length: 101 }, (_, index) => ({
+      id: `track-${index}`,
+      uri: `spotify:track:track-${index}`,
+      name: `Track ${index}`,
+      artists: [{ id: "artist", name: "Artist" }]
+    }));
+
+    const error = await createPublicPlaylist("client", "Mix", "Description", tracks)
+      .then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(PlaylistExportError);
+    expect(error).toMatchObject({ addedCount: 100, totalCount: 101 });
+    expect((error as PlaylistExportError).playlistUrl).toBe("https://open.spotify.com/playlist/created");
   });
 
   it("caches playlist metadata and tracks until the playlist snapshot changes", async () => {
@@ -213,5 +295,22 @@ describe("Spotify API requests and cache", () => {
 
     await loadPlaylistTracks("client", "account", { ...playlist, snapshotId: "snapshot-2" });
     expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("locks concurrent analysis calls to the same in-flight analysis", async () => {
+    const fetchMock = vi.fn(async (input: URL | RequestInfo) => {
+      const url = String(input);
+      if (url.endsWith("/v1/me")) return response({ id: "locked-account" });
+      if (url.includes("/v1/me/playlists")) return response({ items: [], next: null });
+      if (url.includes("/v1/me/top/tracks")) return response({ items: [], next: null });
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = analyzeSpotifyLibrary("client");
+    const second = analyzeSpotifyLibrary("client");
+    expect(first).toBe(second);
+    await expect(first).resolves.toMatchObject({ accountId: "locked-account" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
