@@ -30,8 +30,8 @@ function App() {
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState("");
   const [analysis, setAnalysis] = useState<PlaylistAnalysis | null>(null);
-  const [includeSavedTracks, setIncludeSavedTracks] = useState(true);
-  const [includeArtistTracks, setIncludeArtistTracks] = useState(true);
+  const [includeSavedTracks, setIncludeSavedTracks] = useState(false);
+  const [includeArtistTracks, setIncludeArtistTracks] = useState(false);
   const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
   const [request, setRequest] = useState("");
   const [noveltyPreference, setNoveltyPreference] = useState(50);
@@ -191,6 +191,8 @@ function App() {
     disconnectSpotify();
     setConnected(false);
     setAnalysis(null);
+    setIncludeSavedTracks(false);
+    setIncludeArtistTracks(false);
     setSelectedPlaylistIds([]);
     setRequest("");
     setNoveltyPreference(50);
@@ -205,6 +207,8 @@ function App() {
     setError("");
     setIsLoadingSources(false);
     setAnalysis(null);
+    setIncludeSavedTracks(false);
+    setIncludeArtistTracks(false);
     setSelectedPlaylistIds([]);
     setPlaylistUrl("");
     setIsAnalyzing(true);

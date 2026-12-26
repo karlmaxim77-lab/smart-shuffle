@@ -52,6 +52,38 @@ describe("Spotify API requests and cache", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("pauses every request during a Retry-After cooldown", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response({ error: { message: "Too many requests" } }, 429, { "Retry-After": "2" }))
+      .mockImplementation(async () => response({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const limited = spotifyRequest("client", "/limited");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const second = spotifyRequest("client", "/second");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(Promise.all([limited, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a 429 without a valid Retry-After header", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      response({ error: { message: "Too many requests" } }, 429)
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(spotifyRequest("client", "/me"))
+      .rejects.toThrow("keinen gültigen Retry-After-Wert");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("stops immediately and blocks queued requests for QUOTA_EXCEEDED", async () => {
     vi.useFakeTimers();
     vi.stubGlobal("window", { localStorage: localStorageMock() });
@@ -65,13 +97,41 @@ describe("Spotify API requests and cache", () => {
     expect(requestError).toBeInstanceOf(SpotifyRequestError);
     expect((requestError as Error).message).toContain("Kontingent erschöpft");
     expect((requestError as SpotifyRequestError).retryAfterSeconds).toBe(3600);
-    resetSpotifyQuotaState();
     await expect(spotifyRequest("client", "/me")).rejects.toBe(requestError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(3_600_000);
-    resetSpotifyQuotaState();
     await expect(spotifyRequest("client", "/me")).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("aborts in-flight requests when Spotify reports QUOTA_EXCEEDED", async () => {
+    vi.stubGlobal("window", { localStorage: localStorageMock() });
+    const fetchMock = vi.fn((input: URL | RequestInfo, init?: RequestInit) => {
+      if (String(input).endsWith("/quota")) {
+        return Promise.resolve(response(
+          { error: { reason: "QUOTA_EXCEEDED" } },
+          429,
+          { "Retry-After": "600" }
+        ));
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        }, { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const results = await Promise.allSettled([
+      spotifyRequest("client", "/quota"),
+      spotifyRequest("client", "/in-flight")
+    ]);
+
+    expect(results.every((result) => result.status === "rejected")).toBe(true);
+    expect(results.map((result) => result.status === "rejected" ? result.reason : null)
+      .every((reason) => reason instanceof SpotifyRequestError && reason.reason === "QUOTA_EXCEEDED"))
+      .toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -82,14 +142,14 @@ describe("Spotify API requests and cache", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const request = spotifyRequest("client", "/me");
-    const rejected = expect(request).rejects.toThrow("Spotify begrenzt die Anfragen weiterhin");
+    const rejected = expect(request).rejects.toThrow("Kurzzeitiges Spotify-Rate-Limit");
 
     await vi.runAllTimersAsync();
     await rejected;
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("limits concurrent Spotify requests to three", async () => {
+  it("limits concurrent Spotify requests to two", async () => {
     let active = 0;
     let maximumActive = 0;
     const fetchMock = vi.fn(async () => {
@@ -103,7 +163,7 @@ describe("Spotify API requests and cache", () => {
 
     await Promise.all(Array.from({ length: 8 }, () => spotifyRequest("client", "/me")));
 
-    expect(maximumActive).toBe(3);
+    expect(maximumActive).toBe(2);
   });
 
   it("caches playlist metadata and tracks until the playlist snapshot changes", async () => {
