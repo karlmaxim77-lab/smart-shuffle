@@ -138,7 +138,14 @@ function PrivacyNotice() {
           durch deine Freigabe erlaubten Daten ab, darunter gespeicherte Titel,
           zugängliche Playlists, Top-Titel, Top-Künstler und zuletzt gehörte
           Titel. Diese Daten werden zur Berechnung der Vorschau im Browser
-          verarbeitet; ein eigener App-Server speichert sie nicht.
+          verarbeitet; ein eigener App-Server speichert sie nicht. Zur
+          Verringerung erneuter Spotify-Anfragen legt die App ausgewählte
+          Analyse-Daten in einem zeitgestempelten Cache im lokalen Speicher
+          dieses Browsers ab. Playlist-Titel werden nur bei Bedarf geladen und
+          anhand der Spotify-Änderungskennung (snapshot_id) wiederverwendet;
+          Playlists mit geänderter Kennung werden neu geladen. Der Cache kann
+          bis zum Löschen der Browserdaten bestehen bleiben. Du kannst ihn über
+          die Website-Daten deines Browsers löschen.
         </p>
       </section>
       <section className="legal-section">

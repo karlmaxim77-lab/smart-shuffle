@@ -1,7 +1,13 @@
 import { getSpotifyAccessToken } from "./auth";
-import type { PlaylistAnalysis, SpotifyArtist, SpotifyPlaylist, SpotifyTrack } from "./types";
+import { readCache, removeCache, writeCache } from "./cache";
+import type { PlaylistAnalysis, SpotifyArtist, SpotifyTrack } from "./types";
 
 const API_ROOT = "https://api.spotify.com/v1";
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const MAX_CONCURRENT_REQUESTS = 3;
+const MAX_REQUEST_ATTEMPTS = 3;
+const CACHE_PREFIX = "smart-shuffle:spotify:v1";
+const QUOTA_BLOCK_KEY = `${CACHE_PREFIX}:quota-blocked-until`;
 
 interface SpotifyPage<T> {
   items: T[];
@@ -9,8 +15,10 @@ interface SpotifyPage<T> {
 }
 
 interface SpotifyErrorBody {
+  reason?: string;
   error?: {
     message?: string;
+    reason?: string;
   };
 }
 
@@ -23,6 +31,8 @@ interface SpotifyAlbum {
 interface SpotifyPlaylistSummary {
   id: string;
   name: string;
+  snapshot_id: string;
+  tracks?: { total?: number };
 }
 
 interface SpotifyPlaylistItem {
@@ -30,7 +40,99 @@ interface SpotifyPlaylistItem {
   item?: SpotifyTrack | null;
 }
 
-async function spotifyRequest<T>(
+export class SpotifyRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly reason?: string,
+    readonly retryAfterSeconds?: number
+  ) {
+    super(message);
+    this.name = "SpotifyRequestError";
+  }
+}
+
+let activeRequests = 0;
+const requestWaiters: Array<() => void> = [];
+let quotaFailure: SpotifyRequestError | null = null;
+let quotaBlockedUntil: number | null = null;
+const inFlight = new Map<string, Promise<unknown>>();
+
+function readQuotaFailure(): SpotifyRequestError | null {
+  if (quotaFailure) {
+    if (quotaBlockedUntil === null || Date.now() < quotaBlockedUntil) {
+      return quotaFailure;
+    }
+    quotaFailure = null;
+    quotaBlockedUntil = null;
+    removeCache(QUOTA_BLOCK_KEY);
+  }
+  const block = readCache<{ until: number; retryAfterSeconds: number }>(
+    QUOTA_BLOCK_KEY,
+    Number.MAX_SAFE_INTEGER
+  );
+  if (!block || !Number.isFinite(block.until) || !Number.isFinite(block.retryAfterSeconds)) {
+    removeCache(QUOTA_BLOCK_KEY);
+    return null;
+  }
+  const secondsRemaining = Math.ceil((block.until - Date.now()) / 1000);
+  if (secondsRemaining <= 0) {
+    removeCache(QUOTA_BLOCK_KEY);
+    return null;
+  }
+  quotaBlockedUntil = block.until;
+  quotaFailure = new SpotifyRequestError(
+    `Spotify-API-Kontingent erschöpft (QUOTA_EXCEEDED). Bitte warte noch etwa ${secondsRemaining} Sekunden, bevor du erneut analysierst.`,
+    429,
+    "QUOTA_EXCEEDED",
+    secondsRemaining
+  );
+  return quotaFailure;
+}
+
+function cacheKey(accountId: string, key: string): string {
+  return `${CACHE_PREFIX}:${encodeURIComponent(accountId)}:${key}`;
+}
+
+function acquireRequestSlot(): Promise<void> {
+  if (activeRequests < MAX_CONCURRENT_REQUESTS) {
+    activeRequests += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => requestWaiters.push(resolve));
+}
+
+function releaseRequestSlot(): void {
+  const next = requestWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeRequests -= 1;
+  }
+}
+
+function retryAfterSeconds(response: Response): number | undefined {
+  const value = response.headers.get("Retry-After");
+  if (!value) {
+    return undefined;
+  }
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, milliseconds));
+}
+
+async function readErrorBody(response: Response): Promise<SpotifyErrorBody> {
+  try {
+    return await response.json() as SpotifyErrorBody;
+  } catch {
+    return {};
+  }
+}
+
+export async function spotifyRequest<T>(
   clientId: string,
   pathOrUrl: string,
   options: RequestInit = {}
@@ -42,34 +144,112 @@ async function spotifyRequest<T>(
     throw new Error("Spotify lieferte einen ungueltigen API-Link.");
   }
 
-  const accessToken = await getSpotifyAccessToken(clientId);
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...options.headers
-    }
-  });
-
-  if (!response.ok) {
-    let body: SpotifyErrorBody = {};
-    try {
-      body = await response.json() as SpotifyErrorBody;
-    } catch {
-      body = {};
-    }
-
-    if (response.status === 429) {
-      throw new Error("Spotify hat die Anfrage begrenzt. Bitte warte kurz und versuche es erneut.");
-    }
-    if (response.status === 401) {
-      throw new Error("Spotify hat die Sitzung abgelehnt. Bitte trenne das Konto und verbinde es erneut.");
-    }
-    throw new Error(body.error?.message ?? `Spotify-Fehler (${response.status}).`);
+  const currentQuotaFailure = readQuotaFailure();
+  if (currentQuotaFailure) {
+    throw currentQuotaFailure;
   }
 
-  return response.json() as Promise<T>;
+  await acquireRequestSlot();
+  try {
+    for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt += 1) {
+      const activeQuotaFailure = readQuotaFailure();
+      if (activeQuotaFailure) {
+        throw activeQuotaFailure;
+      }
+      const accessToken = await getSpotifyAccessToken(clientId);
+      const response = await fetch(url, {
+        ...options,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+          ...options.headers
+        }
+      });
+
+      if (response.ok) {
+        return await response.json() as T;
+      }
+
+      const body = await readErrorBody(response);
+      if (response.status === 429) {
+        const retryAfter = retryAfterSeconds(response);
+        const reason = body.reason ?? body.error?.reason;
+        if (reason === "QUOTA_EXCEEDED") {
+          const waitMessage = retryAfter === undefined
+            ? "Spotify hat keine Wartezeit für die Freigabe mitgeteilt."
+            : `Spotify nennt eine Wartezeit von ${retryAfter} Sekunden.`;
+          quotaFailure = new SpotifyRequestError(
+            `Spotify-API-Kontingent erschöpft (QUOTA_EXCEEDED). ${waitMessage} Es wird nicht automatisch erneut angefragt.`,
+            response.status,
+            reason,
+            retryAfter
+          );
+          if (retryAfter !== undefined) {
+            quotaBlockedUntil = Date.now() + retryAfter * 1000;
+            writeCache(QUOTA_BLOCK_KEY, {
+              until: quotaBlockedUntil,
+              retryAfterSeconds: retryAfter
+            });
+          } else {
+            quotaBlockedUntil = null;
+          }
+          throw quotaFailure;
+        }
+
+        if (attempt === MAX_REQUEST_ATTEMPTS) {
+          const waitMessage = retryAfter === undefined
+            ? ""
+            : ` Spotify verlangt vor einem weiteren Versuch ${retryAfter} Sekunden Wartezeit.`;
+          throw new SpotifyRequestError(
+            `Spotify begrenzt die Anfragen weiterhin (HTTP 429); nach ${MAX_REQUEST_ATTEMPTS} Versuchen wird abgebrochen.${waitMessage} Bitte später erneut versuchen.`,
+            response.status,
+            reason,
+            retryAfter
+          );
+        }
+        await wait((retryAfter ?? 1) * 1000);
+        continue;
+      }
+      if (response.status === 401) {
+        throw new Error("Spotify hat die Sitzung abgelehnt. Bitte trenne das Konto und verbinde es erneut.");
+      }
+      throw new Error(body.error?.message ?? `Spotify-Fehler (${response.status}).`);
+    }
+    throw new Error("Spotify-Anfrage wurde nach mehreren Versuchen abgebrochen.");
+  } finally {
+    releaseRequestSlot();
+  }
+}
+
+export function resetSpotifyQuotaState(): void {
+  if (quotaFailure && quotaBlockedUntil === null) {
+    quotaFailure = null;
+  }
+  const activeBlock = readQuotaFailure();
+  if (activeBlock) {
+    quotaFailure = activeBlock;
+    return;
+  }
+  quotaFailure = null;
+  quotaBlockedUntil = null;
+}
+
+function fetchCached<T>(accountId: string, key: string, fetcher: () => Promise<T>): Promise<T> {
+  const storageKey = cacheKey(accountId, key);
+  const cached = readCache<T>(storageKey, CACHE_TTL_MS);
+  if (cached !== null) {
+    return Promise.resolve(cached);
+  }
+  const existing = inFlight.get(storageKey);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  const request = fetcher().then((value) => {
+    writeCache(storageKey, value);
+    return value;
+  }).finally(() => inFlight.delete(storageKey));
+  inFlight.set(storageKey, request);
+  return request;
 }
 
 async function getAllSavedTracks(clientId: string): Promise<SpotifyTrack[]> {
@@ -86,7 +266,7 @@ async function getAllSavedTracks(clientId: string): Promise<SpotifyTrack[]> {
 
 async function getAllPlaylists(clientId: string): Promise<SpotifyPlaylistSummary[]> {
   const playlists: SpotifyPlaylistSummary[] = [];
-  let next: string | null = `${API_ROOT}/me/playlists?limit=50`;
+  let next: string | null = `${API_ROOT}/me/playlists?limit=50&fields=items(id,name,snapshot_id,tracks(total)),next`;
   while (next) {
     const page: SpotifyPage<SpotifyPlaylistSummary> = await spotifyRequest(clientId, next);
     playlists.push(...page.items);
@@ -108,19 +288,6 @@ async function getAllPlaylistTracks(clientId: string, playlistId: string): Promi
     next = page.next;
   }
   return tracks;
-}
-
-async function getAllPlaylistData(clientId: string): Promise<SpotifyPlaylist[]> {
-  const summaries = await getAllPlaylists(clientId);
-  const playlists: SpotifyPlaylist[] = [];
-  for (let index = 0; index < summaries.length; index += 3) {
-    const batch = summaries.slice(index, index + 3);
-    playlists.push(...await Promise.all(batch.map(async (playlist) => ({
-      ...playlist,
-      tracks: await getAllPlaylistTracks(clientId, playlist.id)
-    }))));
-  }
-  return playlists;
 }
 
 async function getArtistCatalogTracks(
@@ -158,28 +325,106 @@ async function getArtistCatalogTracks(
 }
 
 export async function analyzeSpotifyLibrary(clientId: string): Promise<PlaylistAnalysis> {
-  const [artistPage, trackPage, recentPage, savedTracks, playlists] = await Promise.all([
-    spotifyRequest<SpotifyPage<SpotifyArtist>>(clientId, "/me/top/artists?limit=10&time_range=medium_term"),
-    spotifyRequest<SpotifyPage<SpotifyTrack>>(clientId, "/me/top/tracks?limit=50&time_range=medium_term"),
-    spotifyRequest<{ items: Array<{ track: SpotifyTrack }> }>(
-      clientId,
-      "/me/player/recently-played?limit=50"
-    ),
-    getAllSavedTracks(clientId),
-    getAllPlaylistData(clientId)
+  resetSpotifyQuotaState();
+  const profile = await spotifyRequest<{ id: string }>(clientId, "/me");
+  const accountId = profile.id;
+  const [summaries, topTracks] = await Promise.all([
+    fetchCached(accountId, "playlists", () => getAllPlaylists(clientId)),
+    fetchCached(accountId, "top-tracks", async () =>
+      (await spotifyRequest<SpotifyPage<SpotifyTrack>>(
+        clientId,
+        "/me/top/tracks?limit=50&time_range=medium_term"
+      )).items
+    )
   ]);
-
-  const topArtists = artistPage.items;
-  const artistTracks = await getArtistCatalogTracks(clientId, topArtists);
+  const playlists = summaries.map((playlist) => {
+    const cached = readCache<{ snapshotId: string; tracks: SpotifyTrack[] }>(
+      cacheKey(accountId, `playlist-tracks:${encodeURIComponent(playlist.id)}`),
+      Number.MAX_SAFE_INTEGER
+    );
+    const tracksLoaded = cached?.snapshotId === playlist.snapshot_id;
+    return {
+      id: playlist.id,
+      name: playlist.name,
+      snapshotId: playlist.snapshot_id,
+      trackCount: playlist.tracks?.total ?? 0,
+      tracksLoaded,
+      tracks: tracksLoaded ? cached.tracks : []
+    };
+  });
 
   return {
-    topArtists,
-    topTracks: trackPage.items,
-    recentlyPlayed: recentPage.items.map((item) => item.track),
-    savedTracks,
-    artistTracks,
+    accountId,
+    savedTracksLoaded: false,
+    artistRecommendationsLoaded: false,
+    recentlyPlayedLoaded: false,
+    topArtists: [],
+    topTracks,
+    recentlyPlayed: [],
+    savedTracks: [],
+    artistTracks: [],
     playlists
   };
+}
+
+export async function loadPlaylistTracks(
+  clientId: string,
+  accountId: string,
+  playlist: { id: string; snapshotId?: string; tracksLoaded?: boolean; tracks: SpotifyTrack[] }
+): Promise<SpotifyTrack[]> {
+  if (playlist.tracksLoaded) {
+    return playlist.tracks;
+  }
+  const key = cacheKey(accountId, `playlist-tracks:${encodeURIComponent(playlist.id)}`);
+  const cached = readCache<{ snapshotId: string; tracks: SpotifyTrack[] }>(
+    key,
+    Number.MAX_SAFE_INTEGER
+  );
+  if (cached && cached.snapshotId === playlist.snapshotId) {
+    return cached.tracks;
+  }
+  const existing = inFlight.get(key);
+  if (existing) {
+    return existing as Promise<SpotifyTrack[]>;
+  }
+  const request = getAllPlaylistTracks(clientId, playlist.id).then((tracks) => {
+    if (playlist.snapshotId) {
+      writeCache(key, { snapshotId: playlist.snapshotId, tracks });
+    }
+    return tracks;
+  }).finally(() => inFlight.delete(key));
+  inFlight.set(key, request);
+  return request;
+}
+
+export function loadSavedTracks(clientId: string, accountId: string): Promise<SpotifyTrack[]> {
+  return fetchCached(accountId, "saved-tracks", () => getAllSavedTracks(clientId));
+}
+
+export async function loadFavoriteHistory(
+  clientId: string,
+  accountId: string
+): Promise<SpotifyTrack[]> {
+  return fetchCached(accountId, "recently-played", async () =>
+    (await spotifyRequest<{ items: Array<{ track: SpotifyTrack }> }>(
+      clientId,
+      "/me/player/recently-played?limit=50"
+    )).items.map((item) => item.track)
+  );
+}
+
+export async function loadArtistRecommendations(
+  clientId: string,
+  accountId: string
+): Promise<{ topArtists: SpotifyArtist[]; artistTracks: SpotifyTrack[] }> {
+  return fetchCached(accountId, "artist-recommendations", async () => {
+    const topArtists = (await spotifyRequest<SpotifyPage<SpotifyArtist>>(
+      clientId,
+      "/me/top/artists?limit=10&time_range=medium_term"
+    )).items;
+    const artistTracks = await getArtistCatalogTracks(clientId, topArtists);
+    return { topArtists, artistTracks };
+  });
 }
 
 export async function createPublicPlaylist(

@@ -21,10 +21,17 @@ export interface SpotifyTrack {
 export interface SpotifyPlaylist {
   id: string;
   name: string;
+  snapshotId?: string;
+  trackCount?: number;
+  tracksLoaded?: boolean;
   tracks: SpotifyTrack[];
 }
 
 export interface PlaylistAnalysis {
+  accountId: string;
+  savedTracksLoaded?: boolean;
+  artistRecommendationsLoaded?: boolean;
+  recentlyPlayedLoaded?: boolean;
   topArtists: SpotifyArtist[];
   topTracks: SpotifyTrack[];
   recentlyPlayed: SpotifyTrack[];
