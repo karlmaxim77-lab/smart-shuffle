@@ -4,7 +4,7 @@ import type { PlaylistAnalysis, SpotifyArtist, SpotifyTrack } from "./types";
 
 const API_ROOT = "https://api.spotify.com/v1";
 const CACHE_TTL_MS = 15 * 60 * 1000;
-const MAX_CONCURRENT_REQUESTS = 3;
+const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_REQUEST_ATTEMPTS = 3;
 const CACHE_PREFIX = "smart-shuffle:spotify:v1";
 const QUOTA_BLOCK_KEY = `${CACHE_PREFIX}:quota-blocked-until`;
@@ -56,6 +56,8 @@ let activeRequests = 0;
 const requestWaiters: Array<() => void> = [];
 let quotaFailure: SpotifyRequestError | null = null;
 let quotaBlockedUntil: number | null = null;
+let rateLimitedUntil = 0;
+const activeControllers = new Set<AbortController>();
 const inFlight = new Map<string, Promise<unknown>>();
 
 function readQuotaFailure(): SpotifyRequestError | null {
@@ -124,6 +126,12 @@ function wait(milliseconds: number): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, milliseconds));
 }
 
+async function waitForRateLimit(): Promise<void> {
+  while (rateLimitedUntil > Date.now()) {
+    await wait(rateLimitedUntil - Date.now());
+  }
+}
+
 async function readErrorBody(response: Response): Promise<SpotifyErrorBody> {
   try {
     return await response.json() as SpotifyErrorBody;
@@ -156,15 +164,33 @@ export async function spotifyRequest<T>(
       if (activeQuotaFailure) {
         throw activeQuotaFailure;
       }
+      await waitForRateLimit();
+      const quotaAfterWait = readQuotaFailure();
+      if (quotaAfterWait) {
+        throw quotaAfterWait;
+      }
       const accessToken = await getSpotifyAccessToken(clientId);
-      const response = await fetch(url, {
-        ...options,
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "Content-Type": "application/json",
-          ...options.headers
+      const controller = new AbortController();
+      activeControllers.add(controller);
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          ...options,
+          signal: controller.signal,
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+            ...options.headers
+          }
+        });
+      } catch (error: unknown) {
+        if (quotaFailure) {
+          throw quotaFailure;
         }
-      });
+        throw error;
+      } finally {
+        activeControllers.delete(controller);
+      }
 
       if (response.ok) {
         return await response.json() as T;
@@ -193,21 +219,29 @@ export async function spotifyRequest<T>(
           } else {
             quotaBlockedUntil = null;
           }
+          for (const activeController of activeControllers) {
+            activeController.abort();
+          }
           throw quotaFailure;
         }
 
-        if (attempt === MAX_REQUEST_ATTEMPTS) {
-          const waitMessage = retryAfter === undefined
-            ? ""
-            : ` Spotify verlangt vor einem weiteren Versuch ${retryAfter} Sekunden Wartezeit.`;
+        if (retryAfter === undefined) {
           throw new SpotifyRequestError(
-            `Spotify begrenzt die Anfragen weiterhin (HTTP 429); nach ${MAX_REQUEST_ATTEMPTS} Versuchen wird abgebrochen.${waitMessage} Bitte später erneut versuchen.`,
+            "Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Spotify hat keinen gültigen Retry-After-Wert mitgeliefert; deshalb wird nicht automatisch erneut angefragt.",
             response.status,
             reason,
             retryAfter
           );
         }
-        await wait((retryAfter ?? 1) * 1000);
+        rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + retryAfter * 1000);
+        if (attempt === MAX_REQUEST_ATTEMPTS) {
+          throw new SpotifyRequestError(
+            `Kurzzeitiges Spotify-Rate-Limit (HTTP 429). Spotify verlangt vor einem weiteren Versuch ${retryAfter} Sekunden Wartezeit; nach ${MAX_REQUEST_ATTEMPTS} Versuchen wird abgebrochen.`,
+            response.status,
+            reason,
+            retryAfter
+          );
+        }
         continue;
       }
       if (response.status === 401) {
@@ -222,16 +256,10 @@ export async function spotifyRequest<T>(
 }
 
 export function resetSpotifyQuotaState(): void {
-  if (quotaFailure && quotaBlockedUntil === null) {
-    quotaFailure = null;
-  }
-  const activeBlock = readQuotaFailure();
-  if (activeBlock) {
-    quotaFailure = activeBlock;
-    return;
-  }
   quotaFailure = null;
   quotaBlockedUntil = null;
+  rateLimitedUntil = 0;
+  removeCache(QUOTA_BLOCK_KEY);
 }
 
 function fetchCached<T>(accountId: string, key: string, fetcher: () => Promise<T>): Promise<T> {
