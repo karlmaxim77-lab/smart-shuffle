@@ -81,7 +81,8 @@ describe("parsePromptIntent", () => {
     ["only Jazeek songs", "Jazeek"],
     ["alles von Jazeek", "Jazeek"],
     ["songs von Jazeek", "Jazeek"],
-    ["only songs by Jazeek", "Jazeek"]
+    ["only songs by Jazeek", "Jazeek"],
+    ["Bruno Mars", "Bruno Mars"]
   ])("parses artist-only request %j and expands its sources", (prompt, artistName) => {
     const intent = parsePromptIntent(prompt, [
       { id: "mixed", name: "Luciano x Reezy x Jazeek x Sosa" },
@@ -90,10 +91,19 @@ describe("parsePromptIntent", () => {
 
     expect(intent.filters.artistName).toBe(artistName);
     expect(intent.sources.mode).toBe("all-sources");
-    expect(intent.sources.playlistIds).toEqual(["mixed", "other"]);
-    expect(intent.sources.includeSavedTracks).toBe(true);
+    expect(intent.sources.playlistIds).toEqual([]);
+    expect(intent.sources.includeSavedTracks).toBe(false);
     expect(intent.sources.includeArtistTracks).toBe(true);
-    expect(intent.understood.join(" ")).toContain(`Künstler-Filter: ${artistName}`);
+    expect(intent.understood.join(" ")).toContain(`Künstlersuche: ${artistName}`);
+  });
+
+  it("prefers a matching playlist name over interpreting it as an artist", () => {
+    const intent = parsePromptIntent("Night Drive", [
+      { id: "night-drive", name: "Night Drive" }
+    ]);
+
+    expect(intent.filters.artistName).toBeUndefined();
+    expect(intent.sources.playlistIds).toEqual(["night-drive"]);
   });
 
   it("fails clearly when no part of the prompt is recognized", () => {

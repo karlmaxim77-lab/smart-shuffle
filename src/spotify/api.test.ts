@@ -5,6 +5,7 @@ import {
   loadPlaylistTracks,
   PlaylistExportError,
   resetSpotifyQuotaState,
+  searchArtistTracks,
   SpotifyRequestError,
   spotifyRequest
 } from "./api";
@@ -89,6 +90,19 @@ describe("Spotify API requests and cache", () => {
     await expect(spotifyRequest("client", "/me"))
       .rejects.toThrow("keinen gültigen Retry-After-Wert");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches Spotify's catalog for an artist name as one encoded query", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(response({ items: [], next: null }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(searchArtistTracks("client", "account", "Bruno Mars")).resolves.toEqual([]);
+
+    const requestedUrl = new URL(String(fetchMock.mock.calls[0][0]));
+    expect(requestedUrl.pathname).toBe("/v1/search");
+    expect(requestedUrl.searchParams.get("q")).toBe('artist:"Bruno Mars"');
+    expect(requestedUrl.searchParams.get("type")).toBe("track");
+    expect(requestedUrl.searchParams.get("limit")).toBe("50");
   });
 
   it("stops immediately and blocks queued requests for QUOTA_EXCEEDED", async () => {

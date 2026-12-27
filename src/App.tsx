@@ -5,6 +5,7 @@ import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spot
 import { getLocalRequestHint, getPromptSources, rankCandidates, selectPreviewTracks } from "./playlist/ranking";
 import { readBlockedTracks, saveBlockedTracks, toBlockedTrack, type BlockedTrack } from "./playlist/blocklist";
 import { createDefaultGroupMembers, readGroupMembers, saveGroupMembers, type GroupMember } from "./playlist/groupPreferences";
+import { parsePromptIntent } from "./playlist/promptIntent";
 import { createMockAnalysis } from "./spotify/mock";
 import type { PlaylistAnalysis, SpotifyTrack } from "./spotify/types";
 import LegalDialog, { type LegalPage } from "./LegalDialog";
@@ -29,6 +30,8 @@ function App() {
   const [error, setError] = useState("");
   const [manualQuotaRetry, setManualQuotaRetry] = useState(false);
   const [analysis, setAnalysis] = useState<PlaylistAnalysis | null>(null);
+  const [artistSearchResults, setArtistSearchResults] = useState<{ artistName: string; tracks: SpotifyTrack[] } | null>(null);
+  const [isSearchingArtist, setIsSearchingArtist] = useState(false);
   const [includeSavedTracks, setIncludeSavedTracks] = useState(false);
   const [includeArtistTracks, setIncludeArtistTracks] = useState(false);
   const [selectedPlaylistIds, setSelectedPlaylistIds] = useState<string[]>([]);
@@ -57,9 +60,23 @@ function App() {
   const [legalPage, setLegalPage] = useState<LegalPage | null>(null);
   const callbackHandled = useRef(false);
   const sourceLoadVersion = useRef(0);
+  const artistSearchVersion = useRef(0);
   const pendingSourceLoads = useRef(new Set<string>());
 
-  const rankedTracks = useMemo(() => analysis ? rankCandidates(analysis, {
+  const artistSearchName = analysis
+    ? parsePromptIntent(request, analysis.playlists).filters.artistName
+    : undefined;
+  const currentArtistSearch = artistSearchResults?.artistName === artistSearchName
+    ? artistSearchResults
+    : null;
+  const rankingAnalysis = analysis && currentArtistSearch
+    ? {
+      ...analysis,
+      artistTracks: [...currentArtistSearch.tracks, ...analysis.artistTracks]
+    }
+    : analysis;
+
+  const rankedTracks = useMemo(() => rankingAnalysis ? rankCandidates(rankingAnalysis, {
     includeSavedTracks,
     includeArtistTracks,
     playlistIds: selectedPlaylistIds,
@@ -76,7 +93,7 @@ function App() {
       groupPeople: groupMembers
     }
   }) : [], [
-    analysis, blockedTracks, excludeExplicit, hardGenre, hardLanguage, includeArtistTracks, includeSavedTracks,
+    rankingAnalysis, blockedTracks, excludeExplicit, hardGenre, hardLanguage, includeArtistTracks, includeSavedTracks,
     groupMembers, noveltyPreference, request, selectedPlaylistIds, vibe
   ]);
   const previewTracks = useMemo(
@@ -144,6 +161,7 @@ function App() {
 
   function startDemo(): void {
     sourceLoadVersion.current += 1;
+    artistSearchVersion.current += 1;
     disconnectSpotify();
     setConnected(false);
     setMockMode(true);
@@ -162,6 +180,8 @@ function App() {
     setCopyStatus("");
     setIsAnalyzing(false);
     setIsLoadingSources(false);
+    setIsSearchingArtist(false);
+    setArtistSearchResults(null);
   }
 
   useEffect(() => {
@@ -172,7 +192,7 @@ function App() {
     const accountId = analysis.accountId;
     const pending = pendingSourceLoads.current;
     const savedKey = `${accountId}:saved`;
-    if (effectiveSavedTracks && !analysis.savedTracksLoaded && !pending.has(savedKey)) {
+    if (!artistSearchName && effectiveSavedTracks && !analysis.savedTracksLoaded && !pending.has(savedKey)) {
       pending.add(savedKey);
       tasks.push(spotifyClient.loadSavedTracks(accountId).then((savedTracks) => {
         setAnalysis((current) => current?.accountId === accountId
@@ -180,7 +200,7 @@ function App() {
           : current);
       }).finally(() => pending.delete(savedKey)));
     }
-    const needsFavoriteHistory = effectiveSavedTracks
+    const needsFavoriteHistory = !artistSearchName && effectiveSavedTracks
       && /vergess|lange nicht|haven.t listened|not listened|long while/iu.test(request);
     const historyKey = `${accountId}:history`;
     if (needsFavoriteHistory && !analysis.recentlyPlayedLoaded && !pending.has(historyKey)) {
@@ -192,7 +212,7 @@ function App() {
       }).finally(() => pending.delete(historyKey)));
     }
     const artistKey = `${accountId}:artists`;
-    if (effectiveArtistTracks && !analysis.artistRecommendationsLoaded && !pending.has(artistKey)) {
+    if (!artistSearchName && effectiveArtistTracks && !analysis.artistRecommendationsLoaded && !pending.has(artistKey)) {
       pending.add(artistKey);
       tasks.push(spotifyClient.loadArtistRecommendations(accountId).then((recommendations) => {
         setAnalysis((current) => current?.accountId === accountId
@@ -201,7 +221,8 @@ function App() {
       }).finally(() => pending.delete(artistKey)));
     }
     const selectedPlaylists = analysis.playlists.filter((playlist) =>
-      effectivePlaylistIds.includes(playlist.id)
+      !artistSearchName
+        && effectivePlaylistIds.includes(playlist.id)
         && !playlist.tracksLoaded
         && playlist.snapshotId
         && !pending.has(`${accountId}:playlist:${playlist.id}`)
@@ -246,6 +267,7 @@ function App() {
     effectiveArtistTracks,
     effectivePlaylistIds,
     effectiveSavedTracks,
+    artistSearchName,
     request,
     spotifyClient
   ]);
@@ -261,6 +283,7 @@ function App() {
 
   function disconnect(): void {
     sourceLoadVersion.current += 1;
+    artistSearchVersion.current += 1;
     disconnectSpotify();
     setConnected(false);
     setAnalysis(null);
@@ -273,15 +296,20 @@ function App() {
     setPlaylistUrl("");
     setError("");
     setIsLoadingSources(false);
+    setIsSearchingArtist(false);
+    setArtistSearchResults(null);
   }
 
   async function analyze(): Promise<void> {
     if (isAnalyzing || isLoadingSources) return;
     const loadVersion = ++sourceLoadVersion.current;
+    artistSearchVersion.current += 1;
     setError("");
     setManualQuotaRetry(false);
     setIsLoadingSources(false);
     setAnalysis(null);
+    setArtistSearchResults(null);
+    setIsSearchingArtist(false);
     setIncludeSavedTracks(false);
     setIncludeArtistTracks(false);
     setSelectedPlaylistIds([]);
@@ -302,6 +330,29 @@ function App() {
     } finally {
       if (sourceLoadVersion.current === loadVersion) {
         setIsAnalyzing(false);
+      }
+    }
+  }
+
+  async function searchArtist(): Promise<void> {
+    if (!analysis || !artistSearchName || isSearchingArtist) return;
+    const searchVersion = ++artistSearchVersion.current;
+    const artistName = artistSearchName;
+    setIsSearchingArtist(true);
+    setArtistSearchResults(null);
+    setError("");
+    try {
+      const tracks = await spotifyClient.searchArtistTracks(analysis.accountId, artistName);
+      if (artistSearchVersion.current === searchVersion) {
+        setArtistSearchResults({ artistName, tracks });
+      }
+    } catch (reason: unknown) {
+      if (artistSearchVersion.current === searchVersion) {
+        setError(reason instanceof Error ? reason.message : "Die Spotify-Künstlersuche ist fehlgeschlagen.");
+      }
+    } finally {
+      if (artistSearchVersion.current === searchVersion) {
+        setIsSearchingArtist(false);
       }
     }
   }
@@ -422,6 +473,9 @@ function App() {
   }
 
   function changeRequest(value: string): void {
+    artistSearchVersion.current += 1;
+    setArtistSearchResults(null);
+    setIsSearchingArtist(false);
     setRequest(value);
     if (!analysis) {
       return;
@@ -517,22 +571,6 @@ function App() {
           </p>
         </div>
 
-        <div className="hero-art" aria-hidden="true">
-          <div className="orbit orbit-one" />
-          <div className="orbit orbit-two" />
-          <div className="art-disc">
-            <div className="disc-label"><span>SS</span><small>VOL. 01</small></div>
-          </div>
-          <div className="art-card card-top">
-            <span className="art-card-icon">♫</span><span>dein taste</span><b>↗</b>
-          </div>
-          <div className="art-card card-bottom">
-            <span className="art-card-icon">✳</span><span>neue funde</span><b>✦</b>
-          </div>
-          <span className="spark spark-one">✦</span>
-          <span className="spark spark-two">✳</span>
-          <span className="spark spark-three">·</span>
-        </div>
       </section>
 
       {error && (
@@ -562,23 +600,6 @@ function App() {
         </div>
       )}
       {mockMode && <p className="notice notice-demo" role="status">Demo-Modus aktiv: realistische Beispieldaten, keine Spotify-Anfragen und kein echter Playlist-Export.</p>}
-
-      <section className="process-strip" aria-label="So funktioniert es">
-        <div className="process-step">
-          <span className="step-number">01</span>
-          <div><h2>Deine Spotify-Daten</h2><p>Lieblingssongs und Playlists plus begrenzte Hörsignale als Quellen.</p></div>
-        </div>
-        <span className="step-arrow" aria-hidden="true">→</span>
-        <div className="process-step">
-          <span className="step-number">02</span>
-          <div><h2>Ein bisschen neu</h2><p>Zuletzt gehörte Titel raus, Top-Tracks niedriger gerankt.</p></div>
-        </div>
-        <span className="step-arrow" aria-hidden="true">→</span>
-        <div className="process-step">
-          <span className="step-number">03</span>
-          <div><h2>Deine Playlist</h2><p>Vorschau ansehen und öffentlich auf Spotify speichern.</p></div>
-        </div>
-      </section>
 
       {canUseApp && (
         <section className="results-section" aria-labelledby="results-title">
@@ -642,17 +663,17 @@ function App() {
                 )}
               </details>
               <p className="active-sources" aria-live="polite">
-                <strong>Aktive Quellen:</strong>{" "}
-                {[
-                  includeSavedTracks ? `Lieblingssongs (${analysis.savedTracks.length})` : "",
-                  ...analysis.playlists
-                    .filter((playlist) => selectedPlaylistIds.includes(playlist.id))
-                    .map((playlist) => `${playlist.name} (${playlist.trackCount ?? playlist.tracks.length})`),
-                  includeArtistTracks ? "neue Titel deiner Top-Künstler" : ""
-                ].filter(Boolean).join(", ") || "keine ausgewählt"}
+                <strong>{artistSearchName ? "Katalogsuche:" : "Aktive Quellen:"}</strong>{" "}
+                {artistSearchName ? artistSearchName : [
+                    includeSavedTracks ? `Lieblingssongs (${analysis.savedTracks.length})` : "",
+                    ...analysis.playlists
+                      .filter((playlist) => selectedPlaylistIds.includes(playlist.id))
+                      .map((playlist) => `${playlist.name} (${playlist.trackCount ?? playlist.tracks.length})`),
+                    includeArtistTracks ? "neue Titel deiner Top-Künstler" : ""
+                  ].filter(Boolean).join(", ") || "keine ausgewählt"}
               </p>
-              <label className="request-control">
-                <span>Dein Playlist-Wunsch</span>
+              <div className="request-control">
+                <label htmlFor="music-query">Künstler, Playlist oder Wunsch</label>
                 <div className="prompt-presets" aria-label="Wunschvorlagen">
                   {promptTemplates.map((template) => (
                     <button
@@ -666,15 +687,39 @@ function App() {
                     </button>
                   ))}
                 </div>
-                <textarea
-                  maxLength={160}
-                  value={request}
-                  onChange={(event) => changeRequest(event.target.value)}
-                  placeholder="z. B. deutsche Songs, English Pop, Russisch oder Deutscher Rap"
-                />
-              </label>
+                <div className="query-input">
+                  <input
+                    id="music-query"
+                    type="search"
+                    maxLength={160}
+                    value={request}
+                    onChange={(event) => changeRequest(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && artistSearchName) {
+                        event.preventDefault();
+                        void searchArtist();
+                      }
+                    }}
+                    placeholder="z. B. Bruno Mars, Night Drive oder Deutschrap"
+                  />
+                  {artistSearchName && (
+                    <button
+                      className="button button-primary query-search-button"
+                      type="button"
+                      onClick={() => void searchArtist()}
+                      disabled={isSearchingArtist}
+                    >
+                      {isSearchingArtist ? "Sucht…" : "Künstler suchen"}
+                    </button>
+                  )}
+                </div>
+              </div>
               <p className={`source-note ${hasPromptWarning ? "request-warning" : ""}`} role="status">
-                {requestHint}
+                {isSearchingArtist
+                  ? `Spotify sucht nach „${artistSearchName}“…`
+                  : currentArtistSearch
+                    ? `${currentArtistSearch.tracks.length} Titel von „${currentArtistSearch.artistName}“ gefunden.`
+                    : requestHint}
               </p>
               {isLoadingSources && <p className="source-note" role="status">Ausgewählte Spotify-Quellen werden geladen…</p>}
               <div className="novelty-control">
@@ -703,129 +748,132 @@ function App() {
                   Spotify liefert keine vollständigen Abspielzahlen oder Hörhistorie.
                 </p>
               </div>
-              <div className="preference-panel">
-                <div>
-                  <h3>Harte Filter</h3>
-                  <p>Explizite Titel werden bei Aktivierung konsequent ausgeschlossen. Sprach- und Genre-Wünsche nutzen verfügbare Spotify-Metadaten als Näherung.</p>
-                </div>
-                <label className="source-option">
-                  <input
-                    type="checkbox"
-                    checked={excludeExplicit}
-                    onChange={(event) => setExcludeExplicit(event.target.checked)}
-                  />
-                  <span>Explizite Titel ausschließen</span>
-                </label>
-                <div className="hard-filter-controls">
-                  <label>
-                    <span>Sprache</span>
-                    <select value={hardLanguage} onChange={(event) => setHardLanguage(event.target.value as typeof hardLanguage)}>
-                      <option value="any">Alle / kein harter Filter</option>
-                      <option value="de">Deutsch (Signalfilter)</option>
-                      <option value="en">Englisch (Signalfilter)</option>
-                      <option value="ru">Russisch (Kyrillisch / Genre)</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>Genre</span>
-                    <select value={hardGenre} onChange={(event) => setHardGenre(event.target.value)}>
-                      <option value="any">Alle / kein harter Filter</option>
-                      {["rap", "pop", "rock", "metal", "jazz", "techno", "indie", "soul", "country", "classical"].map((genre) => (
-                        <option value={genre} key={genre}>{genre[0].toLocaleUpperCase("de") + genre.slice(1)}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="soft-preferences">
-                  <h3>Weiche Präferenzen</h3>
-                  <label>
-                    <span>Vibe (Match wird bevorzugt, nicht garantiert)</span>
-                    <select value={vibe} onChange={(event) => setVibe(event.target.value as typeof vibe)}>
-                      <option value="balanced">Ausgewogen</option>
-                      <option value="chill">Entspannt / Chill</option>
-                      <option value="energetic">Energiegeladen</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="group-editor">
-                  <div className="group-editor-heading">
-                    <div>
-                      <h3>Gruppen-Match</h3>
-                      <p>Künstler und Genres sind weiche Präferenzen. Das Gewicht beeinflusst, wie stark ein Treffer für diese Person zählt.</p>
-                    </div>
-                    <div className="group-editor-actions">
-                      <button type="button" className="text-button" onClick={() => setGroupMembers(createDefaultGroupMembers())}>Zurücksetzen</button>
-                      <button type="button" className="text-button" onClick={addGroupMember}>+ Person</button>
-                    </div>
+              <details className="advanced-settings">
+                <summary>Filter, Gruppen-Match und Sperrliste</summary>
+                <div className="preference-panel">
+                  <div>
+                    <h3>Harte Filter</h3>
+                    <p>Explizite Titel werden bei Aktivierung konsequent ausgeschlossen. Sprach- und Genre-Wünsche nutzen verfügbare Spotify-Metadaten als Näherung.</p>
                   </div>
-                  {groupMembers.map((member) => (
-                    <div className="group-member" key={member.id}>
-                      <div className="group-member-heading">
-                        <label>
-                          <span>Name</span>
-                          <input
-                            maxLength={32}
-                            value={member.name}
-                            onChange={(event) => updateGroupMember(member.id, { name: event.target.value })}
-                          />
-                        </label>
-                        <label className="weight-control">
-                          <span>Gewichtung <output>{member.weight}/5</output></span>
-                          <input
-                            type="range"
-                            min={1}
-                            max={5}
-                            step={1}
-                            value={member.weight}
-                            onChange={(event) => updateGroupMember(member.id, { weight: Number(event.target.value) })}
-                            aria-label={`${member.name} Gewichtung`}
-                          />
-                        </label>
-                        {groupMembers.length > 1 && (
-                          <button
-                            type="button"
-                            className="remove-member"
-                            onClick={() => setGroupMembers((current) => current.filter((item) => item.id !== member.id))}
-                            aria-label={`${member.name} entfernen`}
-                          >Entfernen</button>
-                        )}
+                  <label className="source-option">
+                    <input
+                      type="checkbox"
+                      checked={excludeExplicit}
+                      onChange={(event) => setExcludeExplicit(event.target.checked)}
+                    />
+                    <span>Explizite Titel ausschließen</span>
+                  </label>
+                  <div className="hard-filter-controls">
+                    <label>
+                      <span>Sprache</span>
+                      <select value={hardLanguage} onChange={(event) => setHardLanguage(event.target.value as typeof hardLanguage)}>
+                        <option value="any">Alle / kein harter Filter</option>
+                        <option value="de">Deutsch (Signalfilter)</option>
+                        <option value="en">Englisch (Signalfilter)</option>
+                        <option value="ru">Russisch (Kyrillisch / Genre)</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>Genre</span>
+                      <select value={hardGenre} onChange={(event) => setHardGenre(event.target.value)}>
+                        <option value="any">Alle / kein harter Filter</option>
+                        {["rap", "pop", "rock", "metal", "jazz", "techno", "indie", "soul", "country", "classical"].map((genre) => (
+                          <option value={genre} key={genre}>{genre[0].toLocaleUpperCase("de") + genre.slice(1)}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="soft-preferences">
+                    <h3>Weiche Präferenzen</h3>
+                    <label>
+                      <span>Vibe (Match wird bevorzugt, nicht garantiert)</span>
+                      <select value={vibe} onChange={(event) => setVibe(event.target.value as typeof vibe)}>
+                        <option value="balanced">Ausgewogen</option>
+                        <option value="chill">Entspannt / Chill</option>
+                        <option value="energetic">Energiegeladen</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div className="group-editor">
+                    <div className="group-editor-heading">
+                      <div>
+                        <h3>Gruppen-Match</h3>
+                        <p>Künstler und Genres sind weiche Präferenzen. Das Gewicht beeinflusst, wie stark ein Treffer für diese Person zählt.</p>
                       </div>
-                      <div className="group-member-fields">
-                        <label>
-                          <span>Lieblingskünstler (Komma-getrennt)</span>
-                          <input
-                            value={member.artists.join(", ")}
-                            onChange={(event) => updateGroupMember(member.id, {
-                              artists: event.target.value.split(",").map((artist) => artist.trim()).filter(Boolean)
-                            })}
-                            placeholder="z. B. Nova Lane, Mira Sol"
-                          />
-                        </label>
-                        <label>
-                          <span>Genres (Komma-getrennt)</span>
-                          <input
-                            value={member.genres.join(", ")}
-                            onChange={(event) => updateGroupMember(member.id, {
-                              genres: event.target.value.split(",").map((genre) => genre.trim()).filter(Boolean)
-                            })}
-                            placeholder="z. B. Pop, Rap"
-                          />
-                        </label>
+                      <div className="group-editor-actions">
+                        <button type="button" className="text-button" onClick={() => setGroupMembers(createDefaultGroupMembers())}>Zurücksetzen</button>
+                        <button type="button" className="text-button" onClick={addGroupMember}>+ Person</button>
                       </div>
                     </div>
-                  ))}
-                  <p className="source-note">Gruppenprofile werden lokal auf diesem Gerät gespeichert; es werden keine weiteren Spotify-Konten angemeldet.</p>
+                    {groupMembers.map((member) => (
+                      <div className="group-member" key={member.id}>
+                        <div className="group-member-heading">
+                          <label>
+                            <span>Name</span>
+                            <input
+                              maxLength={32}
+                              value={member.name}
+                              onChange={(event) => updateGroupMember(member.id, { name: event.target.value })}
+                            />
+                          </label>
+                          <label className="weight-control">
+                            <span>Gewichtung <output>{member.weight}/5</output></span>
+                            <input
+                              type="range"
+                              min={1}
+                              max={5}
+                              step={1}
+                              value={member.weight}
+                              onChange={(event) => updateGroupMember(member.id, { weight: Number(event.target.value) })}
+                              aria-label={`${member.name} Gewichtung`}
+                            />
+                          </label>
+                          {groupMembers.length > 1 && (
+                            <button
+                              type="button"
+                              className="remove-member"
+                              onClick={() => setGroupMembers((current) => current.filter((item) => item.id !== member.id))}
+                              aria-label={`${member.name} entfernen`}
+                            >Entfernen</button>
+                          )}
+                        </div>
+                        <div className="group-member-fields">
+                          <label>
+                            <span>Lieblingskünstler (Komma-getrennt)</span>
+                            <input
+                              value={member.artists.join(", ")}
+                              onChange={(event) => updateGroupMember(member.id, {
+                                artists: event.target.value.split(",").map((artist) => artist.trim()).filter(Boolean)
+                              })}
+                              placeholder="z. B. Nova Lane, Mira Sol"
+                            />
+                          </label>
+                          <label>
+                            <span>Genres (Komma-getrennt)</span>
+                            <input
+                              value={member.genres.join(", ")}
+                              onChange={(event) => updateGroupMember(member.id, {
+                                genres: event.target.value.split(",").map((genre) => genre.trim()).filter(Boolean)
+                              })}
+                              placeholder="z. B. Pop, Rap"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                    <p className="source-note">Gruppenprofile werden lokal auf diesem Gerät gespeichert; es werden keine weiteren Spotify-Konten angemeldet.</p>
+                  </div>
+                  <details className="blocklist-panel">
+                    <summary>Nie wieder vorschlagen ({blockedTracks.length})</summary>
+                    {blockedTracks.length > 0 ? blockedTracks.map((track) => (
+                      <div className="blocked-track" key={track.id}>
+                        <span>{track.name} — {track.artist}</span>
+                        <button className="text-button" type="button" onClick={() => setBlockedTracks((current) => current.filter((item) => item.id !== track.id))}>Zulassen</button>
+                      </div>
+                    )) : <p className="source-note">Noch keine Titel gesperrt.</p>}
+                  </details>
                 </div>
-                <details className="blocklist-panel">
-                  <summary>Nie wieder vorschlagen ({blockedTracks.length})</summary>
-                  {blockedTracks.length > 0 ? blockedTracks.map((track) => (
-                    <div className="blocked-track" key={track.id}>
-                      <span>{track.name} — {track.artist}</span>
-                      <button className="text-button" type="button" onClick={() => setBlockedTracks((current) => current.filter((item) => item.id !== track.id))}>Zulassen</button>
-                    </div>
-                  )) : <p className="source-note">Noch keine Titel gesperrt.</p>}
-                </details>
-              </div>
+              </details>
             </div>
           )}
 

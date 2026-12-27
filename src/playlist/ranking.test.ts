@@ -93,7 +93,7 @@ describe("rankCandidates", () => {
     expect(result[0].reasonTags).toContain("Passend zum Prompt");
   });
 
-  it("filters the exact artist across all sources for 'nur jazeek lieder'", () => {
+  it("filters the exact artist from artist suggestions and top tracks", () => {
     const jazeekTrack = (id: string, name: string, featured = false): SpotifyTrack => ({
       ...track(id),
       name,
@@ -134,17 +134,28 @@ describe("rankCandidates", () => {
       playlistIds: ["mixed-artists"]
     });
 
-    expect(result.map((item) => item.id).sort()).toEqual([
-      "other-playlist-jazeek",
-      "playlist-jazeek",
-      "saved-jazeek",
-      "suggested-jazeek",
-      "top-jazeek"
-    ]);
+    expect(result.map((item) => item.id).sort()).toEqual(["suggested-jazeek", "top-jazeek"]);
     expect(result.some((item) => item.name === "AC Milan")).toBe(false);
     expect(result[0].reasonTags).toContain("Passend zum Prompt");
     expect(getLocalRequestHint("nur jazeek lieder", data))
-      .toContain("Künstler-Filter: jazeek");
+      .toContain("Künstlersuche: jazeek");
+  });
+
+  it("treats a plain multi-word artist name as an artist filter", () => {
+    const brunoTrack: SpotifyTrack = {
+      ...track("bruno-song"),
+      name: "Uptown Funk",
+      artists: [{ id: "bruno-mars", name: "Bruno Mars" }]
+    };
+    const unrelatedTrack = track("unrelated");
+    const data = analysis({
+      artistTracks: [brunoTrack, unrelatedTrack],
+      playlists: [{ id: "mix", name: "My Mix", tracks: [brunoTrack, unrelatedTrack] }]
+    });
+
+    expect(rankCandidates(data, { request: "Bruno Mars" }).map((item) => item.id))
+      .toEqual(["bruno-song"]);
+    expect(getLocalRequestHint("Bruno Mars", data)).toContain("Künstlersuche: Bruno Mars");
   });
 
   it("removes preview exclusions and fills the requested number of slots", () => {
