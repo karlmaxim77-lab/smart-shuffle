@@ -4,7 +4,8 @@ import {
   loadArtistRecommendations,
   loadFavoriteHistory,
   loadPlaylistTracks,
-  loadSavedTracks
+  loadSavedTracks,
+  searchArtistTracks
 } from "./api";
 import { createMockAnalysis, createMockPlaylist, mockTracks } from "./mock";
 import type {
@@ -18,6 +19,7 @@ export interface SpotifyClient {
   loadSavedTracks(accountId: string): Promise<SpotifyTrack[]>;
   loadFavoriteHistory(accountId: string): Promise<SpotifyTrack[]>;
   loadArtistRecommendations(accountId: string): ReturnType<typeof loadArtistRecommendations>;
+  searchArtistTracks(accountId: string, artistName: string): Promise<SpotifyTrack[]>;
   loadPlaylistTracks(
     accountId: string,
     playlist: { id: string; snapshotId?: string; tracksLoaded?: boolean; tracks: SpotifyTrack[] }
@@ -36,6 +38,9 @@ export function createSpotifyClient(clientId: string, mockMode: boolean): Spotif
         topArtists: createMockAnalysis().topArtists,
         artistTracks: createMockAnalysis().artistTracks
       }),
+      searchArtistTracks: async (_accountId, artistName) => mockTracks.filter((track) =>
+        track.artists.some((artist) => artist.name.toLocaleLowerCase().includes(artistName.toLocaleLowerCase()))
+      ),
       loadPlaylistTracks: async (_accountId, playlist) => (
         createMockAnalysis().playlists.find((item) => item.id === playlist.id)?.tracks ?? []
       ),
@@ -48,6 +53,7 @@ export function createSpotifyClient(clientId: string, mockMode: boolean): Spotif
     loadSavedTracks: (accountId) => loadSavedTracks(clientId, accountId),
     loadFavoriteHistory: (accountId) => loadFavoriteHistory(clientId, accountId),
     loadArtistRecommendations: (accountId) => loadArtistRecommendations(clientId, accountId),
+    searchArtistTracks: (accountId, artistName) => searchArtistTracks(clientId, accountId, artistName),
     loadPlaylistTracks: (accountId, playlist) => loadPlaylistTracks(clientId, accountId, playlist),
     createPlaylist: async (name, description, tracks) => {
       const result = await createPublicPlaylist(clientId, name, description, tracks);

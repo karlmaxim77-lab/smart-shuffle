@@ -145,7 +145,10 @@ function unique(values: string[]): string[] {
   return [...new Set(values)];
 }
 
-function parseArtistName(prompt: string): string | undefined {
+function parseArtistName(
+  prompt: string,
+  playlists: readonly Pick<SpotifyPlaylist, "id" | "name">[]
+): string | undefined {
   const value = prompt.trim().replace(/[.!?]+$/u, "");
   const patterns = [
     /(?:\b(?:songs?|lieder?|tracks?|music|musik)\s+(?:von|by)\s+)([^,:]+)$/iu,
@@ -154,7 +157,16 @@ function parseArtistName(prompt: string): string | undefined {
     /^(?:nur|only)\s+(.+?)(?:\s+(?:songs?|lieder?|tracks?|music|musik))?(?:\s+(?:bitte|please))?$/iu
   ];
   const match = patterns.map((pattern) => value.match(pattern)).find(Boolean);
-  const candidate = match?.[1]?.trim().replace(/\s+(?:bitte|please)$/iu, "");
+  let candidate = match?.[1]?.trim().replace(/\s+(?:bitte|please)$/iu, "");
+  if (!candidate) {
+    const tokens = normalize(value).split(/\s+/u).filter(Boolean);
+    const isPlaylistName = playlists.some((playlist) => playlistMatchesTerms(playlist.name, tokens));
+    if (tokens.length < 2 || tokens.length > 4 || isPlaylistName
+      || tokens.some((token) => artistNameStopWords.has(token))) {
+      return undefined;
+    }
+    candidate = value;
+  }
   if (!candidate) {
     return undefined;
   }
@@ -218,7 +230,7 @@ function parseLocalPrompt(
     "energiegeladen", "energie", "energetic", "upbeat", "motivation", "motivating", "motivierend"
   ]);
 
-  const artistName = parseArtistName(prompt);
+  const artistName = parseArtistName(prompt, playlists);
   let titleIncludes: string | undefined;
   const titleMatch = prompt.match(/(?:titel|title|track|song)\s*:\s*([^:]+)$/iu);
   if (!artistName && titleMatch) {
@@ -362,13 +374,12 @@ function parseLocalPrompt(
     notApplied.push("ein längerer Zeitraum ohne Wiedergabe lässt sich mit der begrenzten Spotify-Hörhistorie nicht belegen");
   }
   if (artistName) {
-    understood.push(`Künstler-Filter: ${artistName}`);
-    understood.push("alle geladenen Playlists, Lieblingssongs, Top-Tracks und Künstler-Vorschläge werden nach diesem Künstler durchsucht");
+    understood.push(`Künstlersuche: ${artistName}`);
     sources = {
       mode: "all-sources",
-      includeSavedTracks: true,
+      includeSavedTracks: false,
       includeArtistTracks: true,
-      playlistIds: playlists.map((playlist) => playlist.id),
+      playlistIds: [],
       playlistNames: []
     };
   }

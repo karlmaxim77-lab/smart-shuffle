@@ -469,6 +469,29 @@ export async function loadArtistRecommendations(
   });
 }
 
+export function searchArtistTracks(
+  clientId: string,
+  accountId: string,
+  artistName: string
+): Promise<SpotifyTrack[]> {
+  const query = artistName.trim();
+  if (!query) {
+    return Promise.resolve([]);
+  }
+  return fetchCached(accountId, `artist-search:${query.toLocaleLowerCase()}`, async () => {
+    const params = new URLSearchParams({
+      q: `artist:"${query}"`,
+      type: "track",
+      limit: "50"
+    });
+    const page = await spotifyRequest<SpotifyPage<SpotifyTrack>>(
+      clientId,
+      `/search?${params.toString()}`
+    );
+    return page.items;
+  });
+}
+
 export async function createPublicPlaylist(
   clientId: string,
   name: string,
