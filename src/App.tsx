@@ -5,6 +5,7 @@ import { disconnectSpotify, finishSpotifyLogin, startSpotifyLogin } from "./spot
 import { getLocalRequestHint, getPromptSources, rankCandidates, selectPreviewTracks } from "./playlist/ranking";
 import { readBlockedTracks, saveBlockedTracks, toBlockedTrack, type BlockedTrack } from "./playlist/blocklist";
 import { createDefaultGroupMembers, readGroupMembers, saveGroupMembers, type GroupMember } from "./playlist/groupPreferences";
+import { createMockAnalysis } from "./spotify/mock";
 import type { PlaylistAnalysis, SpotifyTrack } from "./spotify/types";
 import LegalDialog, { type LegalPage } from "./LegalDialog";
 
@@ -93,6 +94,7 @@ function App() {
   const hasPromptWarning = requestHint.startsWith("Näherungsweise gefiltert")
     || requestHint.startsWith("Teilweise verstanden")
     || requestHint.startsWith("Nicht verstanden");
+  const isSpotifyRateLimit = /QUOTA_EXCEEDED|HTTP 429/iu.test(error);
 
   function groupMatchSuffix(track: { reasonTags: string[] }): string {
     const matches = track.reasonTags.filter((tag) => tag.startsWith("Match zu "));
@@ -139,6 +141,28 @@ function App() {
   useEffect(() => {
     saveGroupMembers(groupMembers);
   }, [groupMembers]);
+
+  function startDemo(): void {
+    sourceLoadVersion.current += 1;
+    disconnectSpotify();
+    setConnected(false);
+    setMockMode(true);
+    const demo = createMockAnalysis();
+    setAnalysis(demo);
+    setSelectedPlaylistIds(demo.playlists.map((playlist) => playlist.id));
+    setIncludeSavedTracks(true);
+    setIncludeArtistTracks(false);
+    setRemovedTrackIds([]);
+    setPlaylistUrl("");
+    setError("");
+    setManualQuotaRetry(false);
+    setDryRunReady(false);
+    setPartialExport(null);
+    setMockPlaylistCreated(false);
+    setCopyStatus("");
+    setIsAnalyzing(false);
+    setIsLoadingSources(false);
+  }
 
   useEffect(() => {
     if (!analysis) {
@@ -253,7 +277,7 @@ function App() {
 
   async function analyze(): Promise<void> {
     if (isAnalyzing || isLoadingSources) return;
-    sourceLoadVersion.current += 1;
+    const loadVersion = ++sourceLoadVersion.current;
     setError("");
     setManualQuotaRetry(false);
     setIsLoadingSources(false);
@@ -265,16 +289,20 @@ function App() {
     setIsAnalyzing(true);
     try {
       const result = await spotifyClient.analyze();
+      if (sourceLoadVersion.current !== loadVersion) return;
       setSelectedPlaylistIds(mockMode ? result.playlists.map((playlist) => playlist.id) : []);
       setIncludeSavedTracks(mockMode);
       setAnalysis(result);
     } catch (reason: unknown) {
+      if (sourceLoadVersion.current !== loadVersion) return;
       setError(reason instanceof Error ? reason.message : "Die Spotify-Daten konnten nicht geladen werden.");
       setManualQuotaRetry(reason instanceof SpotifyRequestError
         && reason.reason === "QUOTA_EXCEEDED"
         && reason.retryAfterSeconds === undefined);
     } finally {
-      setIsAnalyzing(false);
+      if (sourceLoadVersion.current === loadVersion) {
+        setIsAnalyzing(false);
+      }
     }
   }
 
@@ -415,21 +443,23 @@ function App() {
           <span>smart shuffle</span>
         </a>
         <span className="topbar-note">dein nächster Lieblingssong wartet</span>
-        {(import.meta.env.DEV || import.meta.env.VITE_MOCK_MODE === "true") && (
-          <label className="mock-toggle">
-            <input
-              type="checkbox"
-              checked={mockMode}
-              onChange={(event) => {
-                setMockMode(event.target.checked);
+        <label className="mock-toggle">
+          <input
+            type="checkbox"
+            checked={mockMode}
+            onChange={(event) => {
+              if (event.target.checked) {
+                startDemo();
+              } else {
+                setMockMode(false);
                 setAnalysis(null);
                 setError("");
                 setPlaylistUrl("");
-              }}
-            />
-            Demo-Modus
-          </label>
-        )}
+              }
+            }}
+          />
+          Demo-Modus
+        </label>
       </header>
 
       <section className="hero">
@@ -442,15 +472,20 @@ function App() {
           </p>
           <div className="hero-actions">
             {!canUseApp ? (
-              <button
-                className="button button-primary"
-                onClick={() => void connect()}
-                disabled={!spotifyConfigured}
-                title={spotifyConfigured ? undefined : "VITE_SPOTIFY_CLIENT_ID ist noch nicht konfiguriert."}
-              >
-                <span className="spotify-mark" aria-hidden="true">◉</span>
-                {spotifyConfigured ? "Mit Spotify verbinden" : "Spotify noch nicht konfiguriert"}
-              </button>
+              <>
+                <button
+                  className="button button-primary"
+                  onClick={() => void connect()}
+                  disabled={!spotifyConfigured}
+                  title={spotifyConfigured ? undefined : "VITE_SPOTIFY_CLIENT_ID ist noch nicht konfiguriert."}
+                >
+                  <span className="spotify-mark" aria-hidden="true">◉</span>
+                  {spotifyConfigured ? "Mit Spotify verbinden" : "Spotify noch nicht konfiguriert"}
+                </button>
+                <button className="button button-quiet" onClick={startDemo} type="button">
+                  Demo ausprobieren
+                </button>
+              </>
             ) : (
               <>
                 <button
@@ -463,6 +498,11 @@ function App() {
                     ? "Dein Spotify-Konto wird analysiert..."
                     : analysis ? "Konto neu analysieren" : "Mein Spotify-Konto analysieren"}
                 </button>
+                {!mockMode && (
+                  <button className="button button-quiet" onClick={startDemo} type="button">
+                    Demo nutzen
+                  </button>
+                )}
                 {connected && <button className="button button-quiet" onClick={disconnect}>Trennen</button>}
               </>
             )}
@@ -498,7 +538,15 @@ function App() {
       {error && (
         <div className="notice notice-error" role="alert">
           <span>{error}</span>
-              {manualQuotaRetry && (
+          {isSpotifyRateLimit && (
+            <div className="quota-actions">
+              <p>Das Limit wird von Spotify verwaltet. Du kannst die Playlist-Auswahl trotzdem mit Beispieldaten erstellen und lokal exportieren.</p>
+              <button className="button button-quiet" type="button" onClick={startDemo}>
+                Mit Beispieldaten weiterarbeiten
+              </button>
+            </div>
+          )}
+          {manualQuotaRetry && (
             <button
               className="quota-retry-button"
               type="button"
