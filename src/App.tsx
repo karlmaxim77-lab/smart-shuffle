@@ -565,9 +565,11 @@ function App() {
             <span aria-hidden="true">⌑</span>
             {mockMode
               ? "Demo-Daten bleiben lokal im Browser; es wird kein Spotify-Konto verwendet."
-              : spotifyConfigured
-              ? "Sicher per PKCE verbunden. Kein Spotify-Passwort für diese App."
-              : "Spotify-Login wird nach Einrichtung der Client-ID verfügbar."}
+              : connected
+                ? "Mit Spotify per PKCE verbunden. Dein Spotify-Passwort wird nicht mit dieser App geteilt."
+                : spotifyConfigured
+                  ? "Spotify ist bereit. Verbinde dein Konto per PKCE; dein Passwort bleibt bei Spotify."
+                  : "Spotify-Login wird nach Einrichtung der Client-ID verfügbar."}
           </p>
         </div>
 
